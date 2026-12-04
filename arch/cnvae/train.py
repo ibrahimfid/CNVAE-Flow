@@ -231,7 +231,7 @@ def main(flags: argparse.Namespace):
             default_hp_metric=False,
         ),
         callbacks=[
-            ModelCheckpoint(monitor="loss/val", mode="min"),
+            ModelCheckpoint(monitor="loss/val", mode="min", save_last=True),
             LearningRateMonitor("epoch"),
         ]
     )
