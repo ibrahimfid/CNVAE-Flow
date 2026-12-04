@@ -12,3 +12,7 @@ todo.md
 
 # Keep track of csv logs
 !logs/*/*.csv
+
+# Python environment and bytecode
+.venv/
+*.pyc
