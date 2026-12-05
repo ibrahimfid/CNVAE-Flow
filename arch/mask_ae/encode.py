@@ -2,9 +2,10 @@ import argparse
 import os
 import lightning as L
 import torch
+import torchio as tio
 
 from arch.mask_ae.mask_ae import MaskAE
-from data_modules.acdc import ACDCDataModule
+from data_modules.acdc import ACDCDataModule, download_and_preprocess_acdc
 from utils.const import SEED
 from utils.utils import setup_device
 
@@ -69,6 +70,18 @@ def latent_stats(latents: torch.Tensor) -> dict[str, torch.Tensor]:
         "std": latents.std(dim=[0, 2, 3]),
     }
 
+def volume_ids(subjects: tio.SubjectsDataset) -> torch.Tensor:
+    """
+    Volume index of each slice in the order of ACDCDataModule before its
+    train/val shuffle (ED then ES per subject), which is also the volume order
+    of ACDC3DDataModule: volume 2i is the ED and 2i + 1 the ES of subject i.
+    """
+    counts = [
+        n for s in subjects
+        for n in (s.ed_scan.data.shape[-1], s.es_scan.data.shape[-1])
+    ]
+    return torch.repeat_interleave(torch.arange(len(counts)), torch.tensor(counts))
+
 def main(flags: argparse.Namespace):
     device = setup_device()
     print(f"Device: {device}")
@@ -78,6 +91,15 @@ def main(flags: argparse.Namespace):
 
     data_module = ACDCDataModule(augment=False)
 
+    # Replay the randperm of ACDCDataModule._split_train_val, its first random
+    # draw after seeding
+    subjects_train, subjects_test = download_and_preprocess_acdc()
+    ids = volume_ids(subjects_train)
+    L.seed_everything(SEED)
+    ids = ids[torch.randperm(len(ids))]
+    num_train = len(data_module.data_train)
+    volumes = {"train": ids[:num_train], "val": ids[num_train:], "test": volume_ids(subjects_test)}
+
     model = MaskAE.load_from_checkpoint(flags.model_path, map_location=device).eval()
 
     os.makedirs(flags.out_dir, exist_ok=True)
@@ -85,6 +107,9 @@ def main(flags: argparse.Namespace):
     for split in ("train", "val", "test"):
         data = getattr(data_module, f"data_{split}")
         out = encode_split(model, data.scans, data.masks, device, flags.batch_size)
+        out["eds"] = data.eds.bool()
+        out["volumes"] = volumes[split]
+        assert torch.equal(out["volumes"] % 2 == 0, out["eds"])
         torch.save(out, os.path.join(flags.out_dir, f"{split}.pt"))
         print(f"{split}: latents {tuple(out['latents'].shape)}")
 
