@@ -39,17 +39,12 @@ class MaskAE(L.LightningModule):
         self.latents_buffer: list[torch.Tensor] = []
 
     def configure_optimizers(self):
-        # Same optimiser and schedule as CNVAE
-        optimiser = torch.optim.Adamax(
-            self.parameters(),
-            lr=1e-2,
-            eps=1e-3,
-            weight_decay=3e-4,
-        )
+        # Adamax at lr 1e-2 (CNVAE) diverges in the first steps for this model
+        optimiser = torch.optim.Adam(self.parameters(), lr=1e-4)
         lr_scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
             optimiser,
             T_max=self.hparams.max_epochs,
-            eta_min=1e-4,
+            eta_min=1e-5,
         )
 
         return [optimiser], [lr_scheduler]

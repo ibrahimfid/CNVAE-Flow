@@ -32,8 +32,7 @@ def test_shapes(kl_weight: float):
 def test_loss_decreases_on_one_batch(kl_weight: float):
     torch.manual_seed(0)
     model = MaskAE(kl_weight=kl_weight).train()
-    # Adam rather than the training optimiser: Adamax at lr 1e-2 spikes in the
-    # first steps on a single batch, which is not what this test checks
+    # Larger lr than in training, to fit one batch in 20 steps
     optimiser = torch.optim.Adam(model.parameters(), lr=1e-3)
     feats = random_masks(4)
 
