@@ -1,0 +1,191 @@
+import argparse
+import os
+import time
+from typing import Callable
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+from arch.latent_flow.data import LATENTS_PATH, denormalise, load_stats
+from arch.latent_flow.latent_flow import LatentFlow
+from arch.mask_ae.mask_ae import MaskAE
+from arch.mask_ae.postprocess import postprocess
+from utils.anatomical_validity_checker import AnatomicalValidityChecker
+from utils.const import SEED
+from utils.eval import compute_dice_score
+from utils.utils import setup_device
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+
+    parser.add_argument(
+        "--flow_path",
+        type=str,
+        help="Path to a LatentFlow checkpoint trained with --objective flow.",
+    )
+
+    parser.add_argument(
+        "--regression_path",
+        type=str,
+        help="Path to a LatentFlow checkpoint trained with --objective regression.",
+    )
+
+    parser.add_argument(
+        "--ae_path",
+        type=str,
+        help="Path to the mask autoencoder checkpoint used to encode the latents.",
+        required=True,
+    )
+
+    parser.add_argument(
+        "--latents",
+        type=str,
+        help="Directory of test.pt and stats.pt from arch/mask_ae/encode.py.",
+        default=LATENTS_PATH,
+    )
+
+    parser.add_argument(
+        "--steps",
+        type=int,
+        help="Number of Euler steps of the flow.",
+        default=20,
+    )
+
+    parser.add_argument(
+        "--samples",
+        type=int,
+        help="Number of flow samples whose softmax probabilities are averaged.",
+        default=8,
+    )
+
+    parser.add_argument(
+        "--batch_size",
+        type=int,
+        help="Number of MRI slices per batch, for generation and timing.",
+        default=8,
+    )
+
+    parser.add_argument(
+        "--seed",
+        type=int,
+        help="Seed of the flow noise.",
+        default=SEED,
+    )
+
+    return parser.parse_args()
+
+def to_onehot(labels: torch.Tensor) -> torch.Tensor:
+    # (N, H, W) -> (N, 4, H, W)
+    return F.one_hot(labels, num_classes=4).permute(0, 3, 1, 2).float()
+
+def is_valid(labels: torch.Tensor) -> bool:
+    return AnatomicalValidityChecker(to_onehot(labels[None])[0]).count_violations() == 0
+
+def evaluate(pred: torch.Tensor, gt: torch.Tensor, volumes: torch.Tensor) -> dict:
+    """
+    3D Dice per volume, computed as in CNVAE.test_step and averaged over
+    volumes, and per-slice anatomical validity. @pred and @gt are (N, H, W)
+    labels; @volumes gives the volume of each slice.
+    """
+    dice = []
+    for v in volumes.unique():
+        idx = volumes == v
+        mean, per_class = compute_dice_score(
+            to_onehot(gt[idx]),
+            to_onehot(pred[idx]),
+            torch.device("cpu"),
+            is_3d=True,
+            dice_per_class=True,
+        )
+        dice.append([mean.item()] + [d.item() for d in per_class])
+
+    valid = [is_valid(s) for s in pred]
+    return {
+        "dice": 100 * np.mean(dice, axis=0),
+        "valid": 100 * np.mean(valid),
+        "invalid": len(valid) - sum(valid),
+    }
+
+def predict(
+    probs: Callable[[slice], torch.Tensor],
+    num_slices: int,
+    batch_size: int,
+) -> tuple[torch.Tensor, float]:
+    """
+    Labels from @probs over consecutive batches, and the median time per full
+    batch in ms, after one warm-up batch. The time includes the transfer of
+    the labels to the CPU, which waits for the device.
+    """
+    batches = [slice(i, min(i + batch_size, num_slices)) for i in range(0, num_slices, batch_size)]
+    probs(batches[0]).argmax(1).cpu()
+
+    labels, times = [], []
+    for b in batches:
+        start = time.perf_counter()
+        labels.append(probs(b).argmax(1).cpu())
+        if b.stop - b.start == batch_size:
+            times.append(time.perf_counter() - start)
+
+    return torch.cat(labels), 1000 * float(np.median(times))
+
+def report(name: str, r: dict, ms: float | None=None):
+    d = r["dice"]
+    t = f"{ms:.1f}" if ms is not None else ""
+    print(f"| {name} | {d[0]:.2f} | {d[1]:.2f} | {d[2]:.2f} | {d[3]:.2f} | {r['valid']:.2f} | {r['invalid']} | {t} |")
+
+@torch.no_grad()
+def main(flags: argparse.Namespace):
+    assert flags.flow_path or flags.regression_path
+
+    device = setup_device()
+    print(f"Device: {device}")
+
+    test = torch.load(os.path.join(flags.latents, "test.pt"), weights_only=True)
+    stats = load_stats(flags.latents)
+    scans = test["scans"]
+    gt = test["masks"].argmax(1)
+    volumes = test["volumes"]
+
+    ae = MaskAE.load_from_checkpoint(flags.ae_path, map_location=device).eval()
+    generator = torch.Generator()
+
+    def decode(z: torch.Tensor) -> torch.Tensor:
+        return torch.softmax(ae.decode(denormalise(z, stats)), dim=1)
+
+    methods = {
+        "mask AE reconstruction": lambda b: torch.softmax(ae.decode(test["latents"][b].to(device)), dim=1),
+    }
+
+    if flags.flow_path:
+        flow = LatentFlow.load_from_checkpoint(flags.flow_path, map_location=device).eval()
+        assert flow.is_flow
+
+        def flow_mean(b: slice) -> torch.Tensor:
+            x = scans[b].to(device).repeat_interleave(flags.samples, dim=0)
+            p = decode(flow.sample(x, flags.steps, generator))
+            return p.view(-1, flags.samples, *p.shape[1:]).mean(1)
+
+        methods["flow, 1 sample"] = lambda b: decode(flow.sample(scans[b].to(device), flags.steps, generator))
+        methods[f"flow, mean of {flags.samples}"] = flow_mean
+
+    if flags.regression_path:
+        regression = LatentFlow.load_from_checkpoint(flags.regression_path, map_location=device).eval()
+        assert not regression.is_flow
+        methods["regression"] = lambda b: decode(regression.sample(scans[b].to(device)))
+
+    print(f"Test: {len(gt)} slices, {volumes.unique().numel()} volumes; "
+          f"{flags.steps} Euler steps; batch size {flags.batch_size}")
+    print("\n| masks | Dice | RV | MYO | LV | AV slice | invalid | ms / batch |")
+
+    for name, probs in methods.items():
+        generator.manual_seed(flags.seed)
+
+        pred, ms = predict(probs, len(gt), flags.batch_size)
+        report(name, evaluate(pred, gt, volumes), ms)
+
+        post = torch.from_numpy(np.stack([postprocess(s) for s in pred.numpy()]))
+        report(name + " + post", evaluate(post, gt, volumes))
+
+if __name__ == "__main__":
+    flags = parse_args()
+    main(flags)
