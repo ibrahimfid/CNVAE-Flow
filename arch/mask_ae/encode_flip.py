@@ -4,6 +4,7 @@ import torch
 
 from arch.mask_ae.encode import encode_split
 from arch.mask_ae.mask_ae import MaskAE
+from arch.mask_ae.train import AE_PATH
 from utils.utils import setup_device
 
 def parse_args() -> argparse.Namespace:
@@ -13,7 +14,7 @@ def parse_args() -> argparse.Namespace:
         "--model_path",
         type=str,
         help="Path to the mask autoencoder checkpoint that produced train.pt.",
-        required=True,
+        default=AE_PATH,
     )
 
     parser.add_argument(

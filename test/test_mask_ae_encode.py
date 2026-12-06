@@ -36,3 +36,19 @@ def test_saved_latents_reproduce_reconstructions(tmp_path):
 
     torch.testing.assert_close(decoded, expected)
     assert torch.equal(decoded.argmax(1), expected.argmax(1))
+
+def test_default_flags(monkeypatch):
+    from arch.latent_flow import evaluate, train
+    from arch.mask_ae import encode, encode_flip
+    from arch.mask_ae.train import AE_PATH
+
+    monkeypatch.setattr("sys.argv", ["prog"])
+    assert encode.parse_args().model_path == AE_PATH
+    assert encode_flip.parse_args().model_path == AE_PATH
+    assert evaluate.parse_args().ae_path == AE_PATH
+    assert encode.parse_args().out_dir == "runs/latents"
+    for m in (encode_flip, evaluate, train):
+        assert m.parse_args().latents == "runs/latents"
+
+    monkeypatch.setattr("sys.argv", ["prog", "--latents", "runs/latents/ref"])
+    assert encode.parse_args().out_dir == "runs/latents/ref"

@@ -12,6 +12,9 @@ from utils.utils import setup_device
 # Not in utils.const.ACDC.DIR to leave existing files untouched
 MASK_AE_DIR = "mask_ae_acdc"
 
+# Reference autoencoder: adam-kl-1e-6-e100, best by loss/val
+AE_PATH = "runs/mask_ae_acdc/adam-kl-1e-6-e100/checkpoints/epoch=71-step=15408.ckpt"
+
 def parse_args() -> argparse.Namespace:
     def list_int(arg: str) -> list[int]:
         return list(map(int, arg.split(",")))

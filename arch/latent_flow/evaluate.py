@@ -10,6 +10,7 @@ from arch.latent_flow.data import LATENTS_PATH, denormalise, load_stats
 from arch.latent_flow.latent_flow import LatentFlow
 from arch.mask_ae.mask_ae import MaskAE
 from arch.mask_ae.postprocess import postprocess
+from arch.mask_ae.train import AE_PATH
 from utils.anatomical_validity_checker import AnatomicalValidityChecker
 from utils.const import SEED
 from utils.eval import compute_dice_score
@@ -34,7 +35,7 @@ def parse_args() -> argparse.Namespace:
         "--ae_path",
         type=str,
         help="Path to the mask autoencoder checkpoint used to encode the latents.",
-        required=True,
+        default=AE_PATH,
     )
 
     parser.add_argument(

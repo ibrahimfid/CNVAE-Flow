@@ -5,6 +5,7 @@ import torch
 import torchio as tio
 
 from arch.mask_ae.mask_ae import MaskAE
+from arch.mask_ae.train import AE_PATH
 from data_modules.acdc import ACDCDataModule, download_and_preprocess_acdc
 from utils.const import SEED
 from utils.utils import setup_device
@@ -16,11 +17,12 @@ def parse_args() -> argparse.Namespace:
         "--model_path",
         type=str,
         help="Path to mask autoencoder checkpoint.",
-        required=True,
+        default=AE_PATH,
     )
 
     parser.add_argument(
         "--out_dir",
+        "--latents",
         type=str,
         help="Output directory for {train,val,test}.pt and stats.pt.",
         default="runs/latents",
