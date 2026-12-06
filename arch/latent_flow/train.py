@@ -68,6 +68,20 @@ def parse_args() -> argparse.Namespace:
     )
 
     parser.add_argument(
+        "--augment",
+        action=argparse.BooleanOptionalAction,
+        help="If set, flip training pairs horizontally with probability 0.5, as the CNVAE --augment.",
+        default=False,
+    )
+
+    parser.add_argument(
+        "--checkpoint_every",
+        type=int,
+        help="Also keep a checkpoint every this many epochs, in addition to the best and the last.",
+        default=25,
+    )
+
+    parser.add_argument(
         "--model_name",
         type=str,
         help="Directory name of saved model checkpoints and metadata.",
@@ -99,7 +113,7 @@ def main(flags: argparse.Namespace):
     device = setup_device()
     print(f"Device: {device}")
 
-    data_module = LatentDataModule(flags.latents, flags.batch_size)
+    data_module = LatentDataModule(flags.latents, flags.batch_size, flags.augment)
 
     L.seed_everything(flags.seed)
 
@@ -124,6 +138,13 @@ def main(flags: argparse.Namespace):
         ),
         callbacks=[
             ModelCheckpoint(monitor="loss/val", mode="min", save_last=True),
+            # Distinct prefix: a shared name with the best checkpoint would be
+            # deleted when the best moves on
+            ModelCheckpoint(
+                filename="every-{epoch}-{step}",
+                every_n_epochs=flags.checkpoint_every,
+                save_top_k=-1,
+            ),
             LearningRateMonitor("epoch"),
         ]
     )

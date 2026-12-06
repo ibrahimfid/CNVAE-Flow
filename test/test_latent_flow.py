@@ -1,9 +1,12 @@
+import argparse
+import os
 import pytest
 import torch
 import torch.nn as nn
 
 from arch.latent_flow.data import LatentDataModule, denormalise, normalise
 from arch.latent_flow.latent_flow import LatentFlow
+from arch.latent_flow.train import main
 
 def small_model(objective: str) -> LatentFlow:
     return LatentFlow(objective, channels=[16, 32, 64], cond_channels=[8, 16, 16])
@@ -87,3 +90,56 @@ def test_data_module(tmp_path):
     with torch.no_grad():
         losses = [model.loss(*next(iter(dm.val_dataloader()))) for dm in (first, second)]
     assert torch.equal(*losses)
+
+def write_latents(root, n: int=10):
+    latents = 3 + 2 * torch.randn(n, 4, 16, 16)
+    stats = {"mean": latents.mean(dim=[0, 2, 3]), "std": latents.std(dim=[0, 2, 3])}
+    torch.save(stats, root / "stats.pt")
+    for split in ("train", "val"):
+        torch.save({"scans": torch.rand(n, 1, 128, 128), "latents": latents}, root / f"{split}.pt")
+    torch.save({"latents": latents - 1}, root / "train_hflip.pt")
+    return stats
+
+def test_flip_augmentation(tmp_path):
+    torch.manual_seed(0)
+    stats = write_latents(tmp_path)
+    train = torch.load(tmp_path / "train.pt")
+    flip = torch.load(tmp_path / "train_hflip.pt")
+    z, z_flip = normalise(train["latents"], stats), normalise(flip["latents"], stats)
+
+    plain = LatentDataModule(str(tmp_path), batch_size=4)
+    augmented = LatentDataModule(str(tmp_path), batch_size=4, augment=True)
+
+    flipped = []
+    for _ in range(20):
+        for i in range(len(augmented.data_train)):
+            scan, latent = augmented.data_train[i]
+            if torch.equal(scan, train["scans"][i]):
+                assert torch.equal(latent, z[i])
+                flipped.append(False)
+            else:
+                assert torch.equal(scan, train["scans"][i].flip(-1))
+                assert torch.equal(latent, z_flip[i])
+                flipped.append(True)
+    assert 0.3 < sum(flipped) / len(flipped) < 0.7
+
+    assert torch.equal(plain.data_train.tensors[1], z)
+    for a, b in zip(plain.data_val.tensors, augmented.data_val.tensors):
+        assert torch.equal(a, b)
+
+def test_train_checkpoints(tmp_path):
+    torch.manual_seed(0)
+    write_latents(tmp_path)
+    flags = argparse.Namespace(
+        objective="flow", epochs=4, channels=[16, 32, 64], cond_channels=[8, 16, 16],
+        lr=2e-4, batch_size=4, latents=str(tmp_path), augment=True, checkpoint_every=2,
+        model_name="m", logs=str(tmp_path / "logs"), seed=0,
+    )
+    main(flags)
+
+    files = set(os.listdir(tmp_path / "logs" / "latent_flow_acdc" / "m" / "checkpoints"))
+    assert {"last.ckpt", "every-epoch=1-step=6.ckpt", "every-epoch=3-step=12.ckpt"} <= files
+    assert len([f for f in files if not f.startswith(("every-", "last"))]) == 1
+
+    ckpt = torch.load(tmp_path / "logs" / "latent_flow_acdc" / "m" / "checkpoints" / "last.ckpt", weights_only=False)
+    assert ckpt["datamodule_hyper_parameters"]["augment"] is True
