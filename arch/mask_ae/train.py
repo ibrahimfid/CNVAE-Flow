@@ -27,6 +27,7 @@ def parse_args() -> argparse.Namespace:
 
     parser.add_argument(
         "--z_channels",
+        "--latent_channels",
         type=int,
         help="Number of latent channels at 16x16.",
         default=4,
@@ -44,6 +45,13 @@ def parse_args() -> argparse.Namespace:
         type=float,
         help="Weight of KL(q || N(0, I)). 0 gives a deterministic autoencoder.",
         default=1e-6,
+    )
+
+    parser.add_argument(
+        "--latent_noise",
+        type=float,
+        help="Std of the Gaussian noise added to the latent during training, relative to the per-channel std of the batch of posterior means.",
+        default=0.0,
     )
 
     parser.add_argument(
@@ -107,6 +115,7 @@ def main(flags: argparse.Namespace):
         z_channels=flags.z_channels,
         channels=flags.channels,
         kl_weight=flags.kl_weight,
+        latent_noise=flags.latent_noise,
         max_epochs=flags.epochs,
     )
 

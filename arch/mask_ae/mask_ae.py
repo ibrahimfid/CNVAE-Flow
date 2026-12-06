@@ -18,6 +18,11 @@ class MaskAE(L.LightningModule):
     with a small weight, as in the KL-regularised autoencoders of latent
     diffusion (Rombach et al., 2022). With kl_weight = 0 it is a deterministic
     autoencoder and z is the encoder mean.
+
+    With latent_noise > 0, training decodes z + latent_noise * s * eps, with
+    eps ~ N(0, I) and s the per-channel standard deviation of the posterior
+    means of the batch (over batch and space, not back-propagated), so that
+    the decoder tolerates latents off the image of the encoder.
     """
 
     def __init__(
@@ -26,6 +31,7 @@ class MaskAE(L.LightningModule):
         z_channels: int=4,
         channels: list[int]=[64, 128, 256],
         kl_weight: float=1e-6,
+        latent_noise: float=0.0,
         max_epochs: int=100,
     ):
         super().__init__()
@@ -72,7 +78,8 @@ class MaskAE(L.LightningModule):
         """
         Return (loss, CE, KL, logits). KL(q || N(0, I)) is summed over latent
         dimensions and averaged over the batch, like CE. Decodes a posterior
-        sample if @sample and kl_weight > 0, otherwise the mean.
+        sample if @sample and kl_weight > 0, otherwise the mean. With @sample,
+        latent noise is added to the decoded latent if latent_noise > 0.
         """
         mu, logvar = self.posterior(feats)
 
@@ -80,6 +87,12 @@ class MaskAE(L.LightningModule):
             z = mu + torch.exp(0.5 * logvar) * torch.randn_like(mu)
         else:
             z = mu
+
+        # No random draw at latent_noise = 0, so that training is unchanged
+        if sample and self.hparams.latent_noise > 0:
+            # (C,) -> (1, C, 1, 1)
+            s = mu.detach().std(dim=[0, 2, 3]).view(1, -1, 1, 1)
+            z = z + self.hparams.latent_noise * s * torch.randn_like(z)
 
         feats_hat_logits = self.decode(z)
         recon_loss = self.reconstruction_loss(feats, feats_hat_logits)
