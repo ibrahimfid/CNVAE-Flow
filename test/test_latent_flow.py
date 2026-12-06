@@ -91,8 +91,8 @@ def test_data_module(tmp_path):
         losses = [model.loss(*next(iter(dm.val_dataloader()))) for dm in (first, second)]
     assert torch.equal(*losses)
 
-def write_latents(root, n: int=10):
-    latents = 3 + 2 * torch.randn(n, 4, 16, 16)
+def write_latents(root, n: int=10, z_channels: int=4):
+    latents = 3 + 2 * torch.randn(n, z_channels, 16, 16)
     stats = {"mean": latents.mean(dim=[0, 2, 3]), "std": latents.std(dim=[0, 2, 3])}
     torch.save(stats, root / "stats.pt")
     for split in ("train", "val"):
@@ -127,9 +127,10 @@ def test_flip_augmentation(tmp_path):
     for a, b in zip(plain.data_val.tensors, augmented.data_val.tensors):
         assert torch.equal(a, b)
 
-def test_train_checkpoints(tmp_path):
+@pytest.mark.parametrize("z_channels", [4, 8])
+def test_train_checkpoints(tmp_path, z_channels: int):
     torch.manual_seed(0)
-    write_latents(tmp_path)
+    write_latents(tmp_path, z_channels=z_channels)
     flags = argparse.Namespace(
         objective="flow", epochs=4, channels=[16, 32, 64], cond_channels=[8, 16, 16],
         lr=2e-4, batch_size=4, latents=str(tmp_path), augment=True, checkpoint_every=2,
@@ -143,3 +144,4 @@ def test_train_checkpoints(tmp_path):
 
     ckpt = torch.load(tmp_path / "logs" / "latent_flow_acdc" / "m" / "checkpoints" / "last.ckpt", weights_only=False)
     assert ckpt["datamodule_hyper_parameters"]["augment"] is True
+    assert ckpt["hyper_parameters"]["z_channels"] == z_channels

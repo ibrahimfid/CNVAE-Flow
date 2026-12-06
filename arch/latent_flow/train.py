@@ -119,6 +119,7 @@ def main(flags: argparse.Namespace):
 
     model = LatentFlow(
         objective=flags.objective,
+        z_channels=data_module.stats["mean"].numel(),
         channels=flags.channels,
         cond_channels=flags.cond_channels,
         lr=flags.lr,
