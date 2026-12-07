@@ -182,6 +182,7 @@ def main(flags: argparse.Namespace):
     print(f"Test: {len(gt)} slices, {volumes.unique().numel()} volumes; "
           f"{flags.steps} Euler steps; batch size {flags.batch_size}")
     print("\n| masks | Dice | RV | MYO | LV | AV slice | invalid | ms / batch |")
+    print("|---|---|---|---|---|---|---|---|")
 
     for name, probs in methods.items():
         generator.manual_seed(flags.seed)
