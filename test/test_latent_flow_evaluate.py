@@ -33,3 +33,12 @@ def test_predict_covers_all_slices():
     labels, ms = predict(lambda b: probs[b], 10, batch_size=4)
     assert torch.equal(labels, probs.argmax(1))
     assert ms >= 0
+
+def test_warmup_leaves_generator_untouched():
+    generator = torch.Generator().manual_seed(0)
+    probs = lambda b: torch.rand(b.stop - b.start, 4, 8, 8, generator=generator)
+    labels, _ = predict(probs, 10, 4, generator)
+
+    generator.manual_seed(0)
+    expected = torch.cat([probs(slice(i, min(i + 4, 10))).argmax(1) for i in range(0, 10, 4)])
+    assert torch.equal(labels, expected)

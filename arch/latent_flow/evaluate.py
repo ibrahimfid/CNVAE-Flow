@@ -111,14 +111,19 @@ def predict(
     probs: Callable[[slice], torch.Tensor],
     num_slices: int,
     batch_size: int,
+    generator: torch.Generator | None=None,
 ) -> tuple[torch.Tensor, float]:
     """
     Labels from @probs over consecutive batches, and the median time per full
     batch in ms, after one warm-up batch. The time includes the transfer of
-    the labels to the CPU, which waits for the device.
+    the labels to the CPU, which waits for the device. The state of
+    @generator is restored after the warm-up.
     """
     batches = [slice(i, min(i + batch_size, num_slices)) for i in range(0, num_slices, batch_size)]
+    state = generator.get_state() if generator is not None else None
     probs(batches[0]).argmax(1).cpu()
+    if generator is not None:
+        generator.set_state(state)
 
     labels, times = [], []
     for b in batches:
@@ -181,7 +186,7 @@ def main(flags: argparse.Namespace):
     for name, probs in methods.items():
         generator.manual_seed(flags.seed)
 
-        pred, ms = predict(probs, len(gt), flags.batch_size)
+        pred, ms = predict(probs, len(gt), flags.batch_size, generator)
         report(name, evaluate(pred, gt, volumes), ms)
 
         post = torch.from_numpy(np.stack([postprocess(s) for s in pred.numpy()]))
