@@ -41,6 +41,7 @@ class Decoder(nn.Module):
         z_channels: int=20,
         # This must match initial_downsample_factor of Encoder
         final_upsample_factor: int=2,
+        zero_top_prior: bool=False,
     ):
         super().__init__()
         
@@ -56,10 +57,14 @@ class Decoder(nn.Module):
 
         # Size of the topmost prior: [top_channels, width, height]
         top_channels = self._num_channels(initial_channels)
-        self.top_prior = nn.Parameter(
-            torch.rand(size=(top_channels, *self.top_latent_shape)),
-            requires_grad=True,
-        )
+        if zero_top_prior:
+            # Fixed input of the tower: the top state then depends on z only
+            self.register_buffer("top_prior", torch.zeros(top_channels, *self.top_latent_shape))
+        else:
+            self.top_prior = nn.Parameter(
+                torch.rand(size=(top_channels, *self.top_latent_shape)),
+                requires_grad=True,
+            )
         
         # TODO This should technically be part of the Encoder
         self.top_combiner_cell = EncoderCombinerCell(top_channels, top_channels)

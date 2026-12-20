@@ -4,6 +4,7 @@ from matplotlib import pyplot as plt
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from torch.nn.utils import parametrizations
 
 from arch.cnvae.decoder import Decoder
 from arch.nvae.distribution import Normal
@@ -34,6 +35,8 @@ class CNVAE(L.LightningModule):
         kl_warmup_steps: int=500,
         freeze_decoder: bool=False,
         no_warmup: bool=False,
+        zero_top_prior: bool=False,
+        spectral_norm: bool=False,
     ):
         """
         Create an instance of the Conditional NVAE model. All constructor
@@ -87,6 +90,11 @@ class CNVAE(L.LightningModule):
             freeze_decoder (bool): If True, freeze the decoder and conditional 
                 coder weights. Default: False.
             no_warmup (bool): If True, do not perform KL annealing. Default: 
+                False.
+            zero_top_prior (bool): If True, the input of the decoder tower is
+                a fixed zero tensor instead of a learned one. Default: False.
+            spectral_norm (bool): If True, reparametrise every convolution
+                with torch.nn.utils.parametrizations.spectral_norm. Default:
                 False.
         """
         
@@ -150,6 +158,7 @@ class CNVAE(L.LightningModule):
             top_latent_shape=(top_latent_dim, top_latent_dim),
             z_channels=self.hparams.z_channels,
             final_upsample_factor=self.hparams.initial_downsample_factor,
+            zero_top_prior=self.hparams.zero_top_prior,
         )
         
         # This is the opposite of the stem
@@ -162,6 +171,12 @@ class CNVAE(L.LightningModule):
                 padding=1,
             ),
         )
+        
+        if self.hparams.spectral_norm:
+            # In place of the spectral regulariser of NVAE (arch/nvae/nvae.py)
+            convs = [m for m in self.modules() if isinstance(m, (nn.Conv2d, nn.ConvTranspose2d))]
+            for m in convs:
+                parametrizations.spectral_norm(m)
         
         if self.hparams.freeze_decoder:
             print("Freezing decoder and conditional coder weights.")
