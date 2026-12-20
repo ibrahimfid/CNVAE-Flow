@@ -13,16 +13,16 @@ PIX2REP_FILE = "pix2rep-v2_cmr_unet_best.ckpt"
 def load_pix2rep(path: str | None=None) -> UNet:
     """
     Backbone of the Pix2Rep-v2 pretraining checkpoint at @path, or from the
-    Hugging Face Hub if None, with the configuration of
-    config/pretraining/backbone/unet.yaml.
+    Hugging Face Hub if None, with the backbone configuration stored in the
+    checkpoint (group normalisation for the released weights).
     """
     path = path or hf_hub_download(PIX2REP_REPO, PIX2REP_FILE)
     # The hyperparameters of the checkpoint are omegaconf objects, which
     # weights_only=True rejects
-    state = torch.load(path, map_location="cpu", weights_only=False)["state_dict"]
-    state = {k[len("backbone."):]: v for k, v in state.items() if k.startswith("backbone.")}
+    ckpt = torch.load(path, map_location="cpu", weights_only=False)
+    state = {k[len("backbone."):]: v for k, v in ckpt["state_dict"].items() if k.startswith("backbone.")}
 
-    backbone = UNet(in_channels=1, out_channels_repr=1024, norm="batch", bilinear=False)
+    backbone = UNet(**ckpt["hyper_parameters"]["pretraining.backbone"]["params"])
     backbone.load_state_dict(state)
     return backbone.eval().requires_grad_(False)
 
