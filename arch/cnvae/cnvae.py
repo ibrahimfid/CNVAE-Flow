@@ -37,6 +37,7 @@ class CNVAE(L.LightningModule):
         no_warmup: bool=False,
         zero_top_prior: bool=False,
         spectral_norm: bool=False,
+        img_width: int=CARDIAC_WIDTH,
     ):
         """
         Create an instance of the Conditional NVAE model. All constructor
@@ -96,6 +97,8 @@ class CNVAE(L.LightningModule):
             spectral_norm (bool): If True, reparametrise every convolution
                 with torch.nn.utils.parametrizations.spectral_norm. Default:
                 False.
+            img_width (int): Width of the square inputs. Default:
+                CARDIAC_WIDTH.
         """
         
         super().__init__()
@@ -106,7 +109,7 @@ class CNVAE(L.LightningModule):
         
         self.save_hyperparameters()
         
-        self.img_width = CARDIAC_WIDTH
+        self.img_width = self.hparams.img_width
         self.num_layers = len(self.hparams.num_groups_per_layer)
         self.num_latent_layers = len(self.hparams.beta_per_layer)
         
