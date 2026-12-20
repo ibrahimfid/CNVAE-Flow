@@ -11,7 +11,7 @@ from arch.latent_flow.train import main
 def small_model(objective: str) -> LatentFlow:
     return LatentFlow(objective, channels=[16, 32, 64], cond_channels=[8, 16, 16])
 
-@pytest.mark.parametrize("objective", ["flow", "regression"])
+@pytest.mark.parametrize("objective", ["flow", "diffusion", "regression"])
 def test_shapes(objective: str):
     torch.manual_seed(0)
     model = small_model(objective).eval()
@@ -20,7 +20,7 @@ def test_shapes(objective: str):
 
     assert model.sample(scans, steps=2).shape == (3, 4, 16, 16)
     assert model.loss(scans, x1).shape == ()
-    assert hasattr(model.unet, "time_mlp") == (objective == "flow")
+    assert hasattr(model.unet, "time_mlp") == (objective != "regression")
 
 class OracleVelocity(nn.Module):
     """Exact velocity of the straight path from x_t to a fixed x1."""
@@ -134,7 +134,8 @@ def test_train_checkpoints(tmp_path, z_channels: int):
     flags = argparse.Namespace(
         objective="flow", epochs=4, channels=[16, 32, 64], cond_channels=[8, 16, 16],
         lr=2e-4, batch_size=4, latents=str(tmp_path), augment=True, checkpoint_every=2,
-        model_name="m", logs=str(tmp_path / "logs"), seed=0,
+        model_name="m", logs=str(tmp_path / "logs"), seed=0, condition="pixels",
+        source="noise", source_noise=0.5, prior_path=None, pix2rep_path=None,
     )
     main(flags)
 
