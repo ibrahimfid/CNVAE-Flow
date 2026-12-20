@@ -49,8 +49,9 @@ class Pix2RepConditionEncoder(nn.Module):
 
     def forward(self, scans: torch.Tensor) -> torch.Tensor:
         self.backbone.to(scans.device)
+        # torch.autocast rejects the MPS device type, even when disabled
         cuda = scans.device.type == "cuda"
-        with torch.no_grad(), torch.autocast(scans.device.type, dtype=torch.float16, enabled=cuda):
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.float16, enabled=cuda):
             feats = torch.cat([
                 F.avg_pool2d(self.backbone(x), kernel_size=8).float()
                 for x in scans.split(self.chunk)
