@@ -5,6 +5,7 @@ from lightning.pytorch.callbacks import LearningRateMonitor, ModelCheckpoint
 from lightning.pytorch.loggers import TensorBoardLogger
 
 from arch.mask_ae.mask_ae import MaskAE
+from arch.sd_vae.sd_vae import load_pretrained
 from utils.const import LOGS_PATH, SEED
 from data_modules.acdc import ACDCDataModule
 from utils.utils import setup_device
@@ -55,6 +56,34 @@ def parse_args() -> argparse.Namespace:
         type=float,
         help="Std of the Gaussian noise added to the latent during training, relative to the per-channel std of the batch of posterior means.",
         default=0.0,
+    )
+
+    parser.add_argument(
+        "--arch",
+        type=str,
+        choices=["conv", "sd"],
+        help="Convolutional autoencoder, or the Stable Diffusion autoencoder initialised from its pretrained weights.",
+        default="conv",
+    )
+
+    parser.add_argument(
+        "--sd_path",
+        type=str,
+        help="Safetensors file of the Stable Diffusion autoencoder. Downloaded from the Hugging Face Hub if not set.",
+    )
+
+    parser.add_argument(
+        "--freeze_encoder",
+        action=argparse.BooleanOptionalAction,
+        help="If set, train the decoder only.",
+        default=False,
+    )
+
+    parser.add_argument(
+        "--lr",
+        type=float,
+        help="Initial Adam learning rate, annealed to a tenth of it with a cosine schedule.",
+        default=1e-4,
     )
 
     parser.add_argument(
@@ -120,7 +149,14 @@ def main(flags: argparse.Namespace):
         kl_weight=flags.kl_weight,
         latent_noise=flags.latent_noise,
         max_epochs=flags.epochs,
+        arch=flags.arch,
+        lr=flags.lr,
+        freeze_encoder=flags.freeze_encoder,
     )
+
+    if flags.arch == "sd":
+        load_pretrained(model.encoder, flags.sd_path)
+        load_pretrained(model.decoder, flags.sd_path)
 
     trainer = L.Trainer(
         accelerator="auto",

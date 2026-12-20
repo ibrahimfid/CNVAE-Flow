@@ -4,6 +4,7 @@ import torch.nn.functional as F
 
 from arch.mask_ae.decoder import Decoder
 from arch.mask_ae.encoder import Encoder
+from arch.sd_vae.sd_vae import PALETTE, MaskDecoder, MaskEncoder
 from utils.anatomical_validity_checker import AnatomicalValidityChecker
 from utils.const import MASK_CLASSES
 from utils.eval import compute_dice_score
@@ -23,6 +24,12 @@ class MaskAE(L.LightningModule):
     eps ~ N(0, I) and s the per-channel standard deviation of the posterior
     means of the batch (over batch and space, not back-propagated), so that
     the decoder tolerates latents off the image of the encoder.
+
+    With arch="sd", encoder and decoder are those of the Stable Diffusion
+    autoencoder (arch/sd_vae), z_channels must be 4 and channels is unused;
+    the pretrained weights are loaded by train.py. With freeze_encoder, only
+    the decoder is trained, so that masks and MRI slices are encoded by the
+    same pretrained encoder.
     """
 
     def __init__(
@@ -33,24 +40,36 @@ class MaskAE(L.LightningModule):
         kl_weight: float=1e-6,
         latent_noise: float=0.0,
         max_epochs: int=100,
+        arch: str="conv",
+        lr: float=1e-4,
+        freeze_encoder: bool=False,
     ):
         super().__init__()
 
+        assert arch in ("conv", "sd")
         self.save_hyperparameters()
 
-        self.encoder = Encoder(num_classes, z_channels, channels)
-        self.decoder = Decoder(num_classes, z_channels, channels)
+        if arch == "sd":
+            assert num_classes == len(PALETTE) and z_channels == 4
+            self.encoder = MaskEncoder()
+            self.decoder = MaskDecoder()
+        else:
+            self.encoder = Encoder(num_classes, z_channels, channels)
+            self.decoder = Decoder(num_classes, z_channels, channels)
+
+        self.encoder.requires_grad_(not freeze_encoder)
 
         # Posterior means seen at test time, for latent statistics
         self.latents_buffer: list[torch.Tensor] = []
 
     def configure_optimizers(self):
         # Adamax at lr 1e-2 (CNVAE) diverges in the first steps for this model
-        optimiser = torch.optim.Adam(self.parameters(), lr=1e-4)
+        params = [p for p in self.parameters() if p.requires_grad]
+        optimiser = torch.optim.Adam(params, lr=self.hparams.lr)
         lr_scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
             optimiser,
             T_max=self.hparams.max_epochs,
-            eta_min=1e-5,
+            eta_min=0.1 * self.hparams.lr,
         )
 
         return [optimiser], [lr_scheduler]
