@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Comparer · CNVAE-Flow</title>
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<script src="data/bundle.js"></script>
+<script src="assets/common.js"></script>
+<script src="assets/compare.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Aller au contenu</a>
+<header class="site">
+  <div class="inner">
+    <a class="name" href="index.html">CNVAE-Flow</a>
+    <nav class="site" aria-label="Pages">
+      <ul>
+        <li><a href="index.html">Résultats</a></li>
+        <li><a href="compare.html" aria-current="page">Comparer</a></li>
+        <li><a href="segmentations.html">Segmentations</a></li>
+        <li><a href="courbes.html">Courbes</a></li>
+        <li><a href="limites.html">Limites</a></li>
+      </ul>
+    </nav>
+    <button id="theme" type="button">Thème sombre</button>
+  </div>
+</header>
+<main id="main">
+  <h1>Comparer deux ou trois modèles</h1>
+  <p class="lead">Les modèles A, B et C sont pris dans un même split. Le trait vertical bleu marque le CNVAE pixel de référence (Mac, graine 1969) du même split ; la colonne de droite donne l'écart à cette référence.</p>
+
+  <div class="controls" role="group" aria-label="Choix">
+    <fieldset>
+      <legend>Split</legend>
+      <div class="seg" id="split">
+        <button type="button" data-v="test">Test</button>
+        <button type="button" data-v="val">Validation</button>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Axe des pourcentages</legend>
+      <div class="seg" id="axis">
+        <button type="button" data-v="full">0 à 100</button>
+        <button type="button" data-v="tight">Resserré</button>
+      </div>
+    </fieldset>
+    <div class="actions">
+      <button type="button" id="csv">Exporter en CSV</button>
+      <button type="button" id="link">Copier le lien</button>
+    </div>
+  </div>
+  <div class="pickers">
+    <label>Modèle A <select id="m0"></select></label>
+    <label>Modèle B <select id="m1"></select></label>
+    <label>Modèle C (facultatif) <select id="m2"></select></label>
+  </div>
+  <p class="status" id="status" aria-live="polite"></p>
+
+  <div class="legend" aria-hidden="true">
+    <span><span class="swatch" style="background: var(--bar)"></span>modèle A, B ou C</span>
+    <span><span class="line ref"></span>CNVAE pixel de référence</span>
+  </div>
+  <div class="panels" id="panels"></div>
+  <p class="caption" id="axisnote"></p>
+
+  <h2>Écarts</h2>
+  <div class="table-wrap">
+    <table id="deltas">
+      <caption class="caption">Colonne « X − Y » : valeur de X moins valeur de Y. Pour le Dice et l'AV un écart positif est favorable ; pour les tranches invalides et le temps, un écart négatif.</caption>
+      <thead></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+</main>
+<footer class="site"><p id="meta"></p></footer>
+</body>
+</html>

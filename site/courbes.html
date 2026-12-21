@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Courbes · CNVAE-Flow</title>
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<script src="data/bundle.js"></script>
+<script src="assets/common.js"></script>
+<script src="assets/curves.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Aller au contenu</a>
+<header class="site">
+  <div class="inner">
+    <a class="name" href="index.html">CNVAE-Flow</a>
+    <nav class="site" aria-label="Pages">
+      <ul>
+        <li><a href="index.html">Résultats</a></li>
+        <li><a href="compare.html">Comparer</a></li>
+        <li><a href="segmentations.html">Segmentations</a></li>
+        <li><a href="courbes.html" aria-current="page">Courbes</a></li>
+        <li><a href="limites.html">Limites</a></li>
+      </ul>
+    </nav>
+    <button id="theme" type="button">Thème sombre</button>
+  </div>
+</header>
+<main id="main">
+  <h1>Courbes d'entraînement et sélection du checkpoint</h1>
+  <p class="lead">Métriques de validation des checkpoints évalués, et pertes enregistrées pendant l'entraînement.</p>
+
+  <h2 id="selection">Sélection du checkpoint</h2>
+  <p>Chaque point est un checkpoint évalué sur la validation (<span data-fact="val_slices"></span> tranches ; flows : moyenne de <span data-fact="batch"></span> échantillons, <span data-fact="steps"></span> pas). Le trait plein marque le checkpoint retenu par la règle pré-enregistrée, le trait pointillé le checkpoint de plus faible perte de validation quand il a été évalué. Sources : <code>sweep/*.json</code> et <code>sd/val/sd-finetune.json</code>.</p>
+  <div class="controls" role="group" aria-label="Run">
+    <label>Run <select id="selrun"></select></label>
+    <div class="actions"><button type="button" class="link">Copier le lien</button></div>
+  </div>
+  <p class="status" id="status" aria-live="polite"></p>
+  <h3><span class="term" tabindex="0" data-tip="dice">Dice</span> de validation</h3>
+  <div class="chart" id="seldice"></div>
+  <p class="readout" id="seldice-r" aria-live="polite"></p>
+  <h3><span class="term" tabindex="0" data-tip="invalid">Tranches invalides</span> de validation</h3>
+  <div class="legend" aria-hidden="true"><span><span class="line"></span>brutes</span><span><span class="line dash"></span>après post-traitement</span></div>
+  <div class="chart" id="selinv"></div>
+  <p class="readout" id="selinv-r" aria-live="polite"></p>
+  <details>
+    <summary>Valeurs par checkpoint</summary>
+    <div class="table-wrap"><table id="seltable"><thead></thead><tbody></tbody></table></div>
+  </details>
+
+  <h2 id="losses">Pertes d'entraînement</h2>
+  <p>Valeurs lues dans les fichiers TensorBoard des runs du Mac (<code>runs/</code>) ; les journaux des runs du PC ne sont pas disponibles ici. La perte de validation est le critère de sauvegarde du « meilleur » checkpoint. Les pertes d'objectifs différents (vitesse du flow, bruit de la diffusion, entropie croisée du CNVAE) ne se comparent pas entre elles, ni la perte d'entraînement avec celle de validation quand elles ne mesurent pas la même chose.</p>
+  <div class="controls" role="group" aria-label="Run">
+    <label>Run <select id="lossrun"></select></label>
+    <fieldset>
+      <legend>Axe vertical</legend>
+      <div class="seg" id="scale">
+        <button type="button" data-v="lin">Linéaire</button>
+        <button type="button" data-v="log">Logarithmique</button>
+      </div>
+    </fieldset>
+  </div>
+  <div class="legend" aria-hidden="true"><span><span class="line"></span>validation, par époque</span><span><span class="line thin"></span><span id="trainkind"></span></span><span><span class="line ref"></span>meilleure perte de validation</span></div>
+  <div class="chart" id="loss"></div>
+  <p class="readout" id="loss-r" aria-live="polite"></p>
+  <p class="caption" id="losscap"></p>
+</main>
+<footer class="site"><p id="meta"></p></footer>
+</body>
+</html>

@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Segmentations · CNVAE-Flow</title>
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<script src="data/bundle.js"></script>
+<script src="assets/common.js"></script>
+<script src="assets/seg.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Aller au contenu</a>
+<header class="site">
+  <div class="inner">
+    <a class="name" href="index.html">CNVAE-Flow</a>
+    <nav class="site" aria-label="Pages">
+      <ul>
+        <li><a href="index.html">Résultats</a></li>
+        <li><a href="compare.html">Comparer</a></li>
+        <li><a href="segmentations.html" aria-current="page">Segmentations</a></li>
+        <li><a href="courbes.html">Courbes</a></li>
+        <li><a href="limites.html">Limites</a></li>
+      </ul>
+    </nav>
+    <button id="theme" type="button">Thème sombre</button>
+  </div>
+</header>
+<main id="main">
+  <h1>Segmentations sur des tranches de validation</h1>
+  <p class="lead">Mêmes tranches pour trois modèles : CNVAE pixel, flow conditionné par l'IRM sur les latents de l'autoencodeur SD affiné, et CNVAE latent sur ces mêmes latents.</p>
+  <p>Les <span id="nslices"></span> tranches sont celles de <code>~/notes/pack/data/slices.npz</code> : <span id="nrandom"></span> tirées avec la graine 1969 avant toute prédiction, puis des tranches restées invalides après post-traitement dans la plupart des runs latents. Les prédictions du flow et du CNVAE latent ont été calculées par <code>site/export_slices.py</code> (inférence seule) sur tout le split de validation ; elles reproduisent les métriques stockées. Validation uniquement : aucune tranche de test n'est montrée.</p>
+
+  <div class="controls" role="group" aria-label="Affichage">
+    <label>Tranche <select id="slice"></select></label>
+    <div class="seg" role="group" aria-label="Tranche précédente ou suivante">
+      <button type="button" id="prev">Précédente</button>
+      <button type="button" id="next">Suivante</button>
+    </div>
+    <fieldset>
+      <legend><span class="term" tabindex="0" data-tip="post">Masques</span></legend>
+      <div class="seg" id="variant">
+        <button type="button" data-v="raw">Bruts</button>
+        <button type="button" data-v="post">Post-traités</button>
+      </div>
+    </fieldset>
+    <label>Opacité des classes <input type="range" id="opacity" min="0" max="100" step="5"></label>
+    <fieldset>
+      <legend>Zoom</legend>
+      <div class="seg" id="zoom">
+        <button type="button" data-v="1">1×</button>
+        <button type="button" data-v="2">2×</button>
+        <button type="button" data-v="3">3×</button>
+        <button type="button" data-v="4">4×</button>
+      </div>
+    </fieldset>
+    <div class="actions">
+      <button type="button" id="link">Copier le lien</button>
+    </div>
+  </div>
+  <p class="status" id="status" aria-live="polite"></p>
+  <div class="legend" id="legend"></div>
+
+  <div class="seg-grid" id="grid"></div>
+  <p class="caption" id="models"></p>
+  <p class="caption">Première ligne : classes superposées à l'IRM. Seconde ligne : pixels dont l'étiquette diffère de la référence, en jaune. Dice 2D de la tranche (VD, MYO, VG) calculé par <code>build_data.py</code> à partir des masques ; il ne figure pas dans results.md et n'est pas comparable au Dice 3D des tableaux. « – » : classe absente de la prédiction et de la référence <span id="emptygt"></span>. Faire glisser une image pour la déplacer quand le zoom est supérieur à 1×, molette pour zoomer.</p>
+
+  <h2>Curseur de comparaison</h2>
+  <div class="controls" role="group" aria-label="Curseur">
+    <label>Modèle <select id="cmpmodel"></select></label>
+    <label>Position du curseur <input type="range" id="split" min="0" max="100" step="1"></label>
+  </div>
+  <div class="slider-view">
+    <div class="labels"><span>Référence</span><span id="cmplabel"></span></div>
+    <canvas id="cmp" width="512" height="512" aria-label="Référence à gauche du curseur, prédiction à droite"></canvas>
+  </div>
+
+  <h2>Toutes les tranches</h2>
+  <div class="table-wrap">
+    <table id="slices">
+      <caption class="caption">« inv. » : tranche invalide selon AnatomicalValidityChecker ; nombre : pixels différents de la référence. Cliquer sur une ligne pour l'afficher.</caption>
+      <thead></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+</main>
+<footer class="site"><p id="meta"></p></footer>
+</body>
+</html>

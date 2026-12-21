@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Limites · CNVAE-Flow</title>
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<script src="data/bundle.js"></script>
+<script src="assets/common.js"></script>
+<script src="assets/limits.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Aller au contenu</a>
+<header class="site">
+  <div class="inner">
+    <a class="name" href="index.html">CNVAE-Flow</a>
+    <nav class="site" aria-label="Pages">
+      <ul>
+        <li><a href="index.html">Résultats</a></li>
+        <li><a href="compare.html">Comparer</a></li>
+        <li><a href="segmentations.html">Segmentations</a></li>
+        <li><a href="courbes.html">Courbes</a></li>
+        <li><a href="limites.html" aria-current="page">Limites</a></li>
+      </ul>
+    </nav>
+    <button id="theme" type="button">Thème sombre</button>
+  </div>
+</header>
+<main id="main">
+  <h1>Limites</h1>
+  <p class="lead">Ce que les résultats ne permettent pas de conclure, d'après results.md.</p>
+
+  <h2>Une seule graine pour les modèles sur latents SD</h2>
+  <ul class="prose">
+    <li>Chaque modèle sur latents SD a été entraîné une seule fois, avec la graine <span data-fact="seed"></span>. Rien n'est connu de leur variabilité d'une graine à l'autre, en particulier pour le CNVAE latent, alors que la stabilité entre graines est le point faible du CNVAE pixel.</li>
+    <li>Pour donner un ordre de grandeur : sur les latents noise0.3, le Dice de validation du flow va de <span data-fact="noise_lo"></span> à <span data-fact="noise_hi"></span> selon la graine. L'écart de <span data-fact="sd_gap"></span> point entre les deux variantes de l'autoencodeur SD, qui a décidé du choix de la variante affinée, est du même ordre.</li>
+    <li>CNVAE pixel : <span data-fact="failed"></span> entraînements sur <span data-fact="runs"></span> ont échoué (AV brute de validation inférieure à <span data-fact="threshold"></span> %), intervalle de Wilson à 95 % de <span data-fact="wilson_lo"></span> % à <span data-fact="wilson_hi"></span> %. Sur le test, le Dice va de <span data-fact="cnvae_min"></span> à <span data-fact="cnvae_hi"></span> selon le run, et de <span data-fact="cnvae_lo"></span> à <span data-fact="cnvae_hi"></span> pour les runs non échoués. Le seuil d'échec a été fixé après que les valeurs du CNVAE étaient connues.</li>
+  </ul>
+
+  <h2>Entraînements raccourcis</h2>
+  <ul class="prose">
+    <li>Autoencodeurs SD (gelé et affiné) : <span data-fact="ae_epochs"></span> époques au lieu de <span data-fact="ae_epochs_req"></span>. Les deux s'amélioraient encore à la dernière époque.</li>
+    <li>Variantes du CNVAE latent : <span data-fact="var_a"></span> et <span data-fact="var_b"></span> époques au lieu de <span data-fact="var_req"></span> ; flow conditionné par Pix2Rep : <span data-fact="p2r_epochs"></span> époques au lieu de <span data-fact="p2r_req"></span>. Les comparaisons avec ces runs sont confondues par la durée d'entraînement.</li>
+    <li>Le CNVAE pixel avec <code>--zero_top_prior</code> puis <code>--spectral_norm</code> (étape 7) n'a pas été entraîné.</li>
+  </ul>
+
+  <h2>Écarts inférieurs au point</h2>
+  <p id="gaptext"></p>
+  <div class="table-wrap">
+    <table id="gaps">
+      <caption class="caption" id="gapcap"></caption>
+      <thead></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+  <p>Les classements peuvent aussi s'inverser entre validation et test : le flow conditionné par Pix2Rep est sous le flow à condition SD sur la validation (<span data-fact="p2r_val"></span> contre <span data-fact="sdflow_val"></span>) et au-dessus sur le test (<span data-fact="p2r_test"></span> contre <span data-fact="sdflow_test"></span>).</p>
+
+  <h2>Protocole d'évaluation</h2>
+  <ul class="prose">
+    <li>Le split est fait par tranche, pas par patient. La validation partage des patients avec l'entraînement : ses valeurs sont optimistes. Ses <span data-fact="val_volumes"></span> volumes sont partiels (<span data-fact="val_min"></span> à <span data-fact="val_max"></span> tranches), si bien que son Dice ne se compare pas à celui du test.</li>
+    <li>La sélection des checkpoints n'est pas la même pour les deux familles : les modèles latents sont choisis sur le Dice de validation, la métrique rapportée, parmi jusqu'à <span data-fact="candidates"></span> candidats ; le CNVAE pixel est choisi sur l'entropie croisée de validation. Cela favorise les modèles latents dans une comparaison de Dice.</li>
+    <li>Les évaluations de test antérieures au protocole actuel (premiers flows, sélection par le test, diagnostics) ont utilisé le test plusieurs fois. Elles ne sont pas rapportables et ne figurent pas sur ce site.</li>
+    <li>Le post-traitement corrige les composantes multiples et les trous, pas les contacts ni les déconnexions. Les tranches invalides qui restent après post-traitement relèvent de ces règles.</li>
+    <li>results.md indique que les valeurs post-traitées des cinq runs CNVAE pixel sur le test n'ont pas été calculées. Pour le run Mac, une section antérieure de results.md (validité des reconstructions de l'autoencodeur) donne pourtant une valeur après post-traitement ; c'est elle qui est affichée.</li>
+    <li>Les temps sont mesurés sur MPS (Apple M4) par un script séparé, le GPU étant inoccupé, car les évaluations de test tournaient en même temps que d'autres calculs ; pour Pix2Rep, le temps vient du journal de test. Le décodeur SD seul coûte <span data-fact="sd_dec_ms"></span> ms par batch, <span data-fact="sd_dec_ratio"></span> fois le CNVAE pixel entier.</li>
+  </ul>
+
+  <h2>Données affichées</h2>
+  <ul class="prose">
+    <li id="jsononly"></li>
+    <li>Pour les lignes « 1 échantillon » des modèles à condition SD, results.md ne donne que le Dice moyen et les tranches invalides. Pour les runs CNVAE pixel du PC sur le test, seul le Dice moyen est donné (Dice par classe pour la graine 1 uniquement).</li>
+    <li>Le Dice 2D de la page Segmentations est calculé à partir des masques exportés ; il n'apparaît pas dans results.md.</li>
+  </ul>
+</main>
+<footer class="site"><p id="meta"></p></footer>
+</body>
+</html>

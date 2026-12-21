@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Résultats · CNVAE-Flow</title>
+<link rel="stylesheet" href="assets/style.css">
+<script>try{var t=localStorage.getItem("theme");if(t)document.documentElement.dataset.theme=t}catch(e){}</script>
+<script src="data/bundle.js"></script>
+<script src="assets/common.js"></script>
+<script src="assets/results.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Aller au contenu</a>
+<header class="site">
+  <div class="inner">
+    <a class="name" href="index.html">CNVAE-Flow</a>
+    <nav class="site" aria-label="Pages">
+      <ul>
+        <li><a href="index.html" aria-current="page">Résultats</a></li>
+        <li><a href="compare.html">Comparer</a></li>
+        <li><a href="segmentations.html">Segmentations</a></li>
+        <li><a href="courbes.html">Courbes</a></li>
+        <li><a href="limites.html">Limites</a></li>
+      </ul>
+    </nav>
+    <button id="theme" type="button">Thème sombre</button>
+  </div>
+</header>
+<main id="main">
+  <h1>Résultats par modèle</h1>
+  <p class="lead">Segmentation cardiaque sur ACDC (VD, myocarde, VG) : CNVAE dans l'espace des pixels, et générateurs dans l'espace latent d'un autoencodeur de masques. Chaque ligne est un modèle évalué sur un split, avec le checkpoint retenu.</p>
+  <p>Le split de test (<span data-fact="test_slices"></span> tranches, <span data-fact="test_volumes"></span> volumes complets) n'a servi qu'une fois par modèle retenu. Le split de validation (<span data-fact="val_slices"></span> tranches, <span data-fact="val_volumes"></span> volumes partiels) partage des patients avec l'entraînement : ses valeurs sont optimistes et ne se comparent pas à celles du test. Les termes soulignés en pointillé sont définis au survol ou au focus.</p>
+
+  <div class="controls" role="group" aria-label="Filtres">
+    <fieldset>
+      <legend>Split</legend>
+      <div class="seg" id="split">
+        <button type="button" data-v="test">Test</button>
+        <button type="button" data-v="val">Validation</button>
+        <button type="button" data-v="all">Les deux</button>
+      </div>
+    </fieldset>
+    <label>Graine <select id="seed"></select></label>
+    <label>Famille <select id="family"></select></label>
+    <label>Espace <select id="space"></select></label>
+    <label>Échantillons <select id="samples">
+      <option value="">tous</option><option value="1">1</option><option value="8">moyenne de 8</option>
+    </select></label>
+    <label>Recherche <input type="search" id="q" placeholder="flow, diffusion, ref…"></label>
+    <div class="actions">
+      <button type="button" id="csv">Exporter en CSV</button>
+      <button type="button" id="link">Copier le lien</button>
+    </div>
+  </div>
+  <p class="status" id="status" aria-live="polite"></p>
+
+  <div class="table-wrap">
+    <table id="results">
+      <caption class="caption">
+        Ligne marquée d'un filet à gauche : CNVAE pixel de référence (Mac, graine 1969). « – » : valeur absente des sources. AV en pourcentage de tranches. Cliquer sur un en-tête pour trier.
+      </caption>
+      <thead></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+
+  <h2>Définitions</h2>
+  <dl class="defs" id="defs"></dl>
+</main>
+<footer class="site"><p id="meta"></p></footer>
+</body>
+</html>
