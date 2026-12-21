@@ -1,8 +1,10 @@
 """
 Data of the results site. Reads ~/notes/results.md, the validation JSON files of
-~/notes, the TensorBoard event files of the Mac runs and runs/site/slices.npz
-(written by export_slices.py), and writes site/data/*.json and site/data/bundle.js
-(the same objects, loadable from file://).
+~/notes, the sampling-rule and uncertainty results of ~/notes/uncertainty, the
+TensorBoard event files of the Mac runs, runs/site/slices.npz (written by
+export_slices.py) and runs/uncertainty/*.pt (written by val_uncertainty.py), and
+writes site/data/*.json and site/data/bundle.js (the same objects, loadable from
+file://).
 
 Test values are read from the tables of results.md. Validation values are read
 from the JSON files and compared with results.md wherever results.md gives them;
@@ -18,6 +20,7 @@ import re
 import subprocess
 
 import numpy as np
+import torch
 from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 
 NOTES = os.path.expanduser("~/notes")
@@ -121,7 +124,7 @@ def check_row(row, t, key, cols):
 rows = []
 FIELDS = ("id", "label", "family", "space", "condition", "split", "seed", "machine", "epoch", "samples",
           "dice", "rv", "myo", "lv", "dice_post", "av_raw", "inv_raw", "av_post", "inv_post", "ms", "ms_enc",
-          "note", "source")
+          "rule", "no_valid", "note", "source")
 
 def add(**kw):
     assert set(kw) <= set(FIELDS), set(kw) - set(FIELDS)
@@ -354,8 +357,96 @@ for name, dice, a, b in found:
         seed=1969, machine="Mac", epoch=selected[run], samples=1, dice=float(dice), inv_raw=int(a), inv_post=int(b),
         note="seuls le Dice moyen et les tranches invalides sont donnés dans results.md",
         source="results.md, Test: one evaluation per retained model (one-sample rows)")
+for r in rows:
+    if r["family"] in ("Flow", "Diffusion"):
+        r["rule"] = "moyenne" if r["samples"] == 8 else "un échantillon"
+
+# Sampling rules and number of samples K (uncertainty/*.json), each row compared with results.md
+UNC = os.path.join(NOTES, "uncertainty")
+SAMPLING = "Sampling uncertainty and validity-guided sampling (no training, Mac M4)"
+GEN = {  # model of uncertainty/common.py: label, family, space, condition, machine, val row, test row, label in results.md
+    "sd-finetune-flow": ("Flow, condition pixel, latents SD affinés", "Flow", "AE SD affiné (sd-finetune)", "IRM", "Mac",
+                         "val-sd-finetune-flow", "test-sd-flow-8", "sd-finetune, pixel flow"),
+    "sd-finetune-diffusion-sd": ("Diffusion, condition latent SD de l'IRM", "Diffusion", "AE SD affiné (sd-finetune)",
+                                 "latent SD de l'IRM", "Mac", "val-sd-finetune-diffusion-sd", "test-sd-diffusion-8",
+                                 "sd-finetune, diffusion, SD condition"),
+    "noise0.3-flow": ("Flow sur latents noise0.3", "Flow", "AE conv. noise0.3", "IRM", "PC", "val-noise0.3-flow",
+                      "test-noise0.3-flow-8", "noise0.3, pixel flow"),
+}
+RULE_FR = {"mean": "moyenne", "valid mean": "moyenne des valides", "valid closest": "plus proche valide"}
+MS_NOTE = "temps mesuré dans le même run que les autres règles de ce modèle ; ne se compare qu'à elles"
+anchor = {}
+
+def rule_of(r):
+    return "mean" if r["rule"].startswith("mean of") else r["rule"]
+
+def rule_row(name, r, split, k, source, note=None):
+    label, fam, space, cond, machine, val_id, test_id, _ = GEN[name]
+    base = by_id(val_id if split == "val" else test_id)
+    rule = rule_of(r)
+    text = {"mean": f"moyenne de {k}", "valid mean": f"moyenne des valides parmi {k}",
+            "valid closest": f"plus proche valide parmi {k}"}[rule]
+    row = add(id=f"{split}-{name}-{rule.replace(' ', '-')}-k{k}", label=f"{label}, {text}", family=fam, space=space,
+              condition=cond, split=split, seed=1969, machine=machine, epoch=base["epoch"], samples=k, **from_json(r),
+              ms=round(r["ms"]), rule=RULE_FR[rule], no_valid=r["no_valid_sample"],
+              note="; ".join(x for x in (note, MS_NOTE) if x), source=source)
+    anchor[row["id"]] = base["id"]
+    return row
+
+def same_draw(row, r):
+    return (row["dice"], row["inv_raw"], row["inv_post"]) == (r2(r["dice"][0]), r["invalid"], r["invalid_post"])
+
+RULE_COLS = {"dice": "Dice", "rv": "RV", "myo": "MYO", "lv": "LV", "no_valid": "Slices without a valid sample", "ms": "ms / batch"}
+t_vr = tables(section(SAMPLING, "2. Validity-guided sampling (validation)"), ffill=1)[0]
+t_tr = tables(section(SAMPLING, "3. Test: one evaluation per model, retained rule"), ffill=1)[0]
+t_vk = tables(section(SAMPLING, "4. Number of samples per slice (validation)"), ffill=2)[0]
+val_rules = json.load(open(os.path.join(UNC, "val_rules.json")))
+test_rules = json.load(open(os.path.join(UNC, "test_rules.json")))
+val_k = json.load(open(os.path.join(UNC, "val_k.json")))
+for name, (*_, val_id, test_id, md) in GEN.items():
+    for r in val_rules["models"][name]["rows"]:
+        key = {"Model": md, "Rule": r["rule"]}
+        if r["rule"] == "mean of 8" and same_draw(by_id(val_id), r):
+            continue
+        note = "même règle que la ligne de sélection, autre tirage du bruit (décalé d'un batch, voir results.md)" \
+            if r["rule"] == "mean of 8" else None
+        row = rule_row(name, r, "val", 8, "uncertainty/val_rules.json", note)
+        check_row(row, t_vr, key, {**RULE_COLS, "inv_raw/inv_post": "Invalid raw / post", "dice_post": "Dice post"})
+    for r in test_rules["models"][name]["rows"]:
+        key = {"Model": md, "Rule": r["rule"]}
+        if r["rule"] == "mean of 8":
+            assert same_draw(by_id(test_id), r), name
+            by_id(test_id)["no_valid"] = r["no_valid_sample"]
+            same(r["no_valid_sample"], t_tr.get(key, "Slices without a valid sample"), f"{test_id} no_valid")
+            continue
+        row = rule_row(name, r, "test", 8, "uncertainty/test_rules.json")
+        check_row(row, t_tr, key, {**RULE_COLS, "av_raw": "AV raw", "inv_raw": "Invalid raw", "av_post": "AV post",
+                                   "inv_post": "Invalid post"})
+    for k, v in val_k["models"][name].items():
+        for r in v["rows"]:
+            if k == "8":
+                ref = next(x for x in val_rules["models"][name]["rows"] if rule_of(x) == rule_of(r))
+                assert all(r[f] == ref[f] for f in ("dice", "invalid", "invalid_post", "no_valid_sample")), (name, r["rule"])
+                continue
+            row = rule_row(name, r, "val", int(k), "uncertainty/val_k.json")
+            check_row(row, t_vk, {"Model": md, "K": int(k), "Rule": r["rule"]},
+                      {**RULE_COLS, "inv_raw/inv_post": "Invalid raw / post", "dice_post": "Dice post",
+                       "av_raw": "AV raw", "av_post": "AV post"})
+K = val_k["K"]
+if K != 8:
+    t_tk = tables(section(SAMPLING, f"5. Test with K = {K}"), ffill=1)[0]
+    test_k = json.load(open(os.path.join(UNC, "test_k.json")))
+    assert test_k["K"] == K
+    for name, (*_, md) in GEN.items():
+        for r in test_k["models"][name][str(K)]["rows"]:
+            row = rule_row(name, r, "test", K, "uncertainty/test_k.json")
+            check_row(row, t_tk, {"Model": md, "Rule": r["rule"]},
+                      {**RULE_COLS, "av_raw": "AV raw", "inv_raw": "Invalid raw", "av_post": "AV post", "inv_post": "Invalid post"})
+sampling = {"K": K, "per_model": val_k["K_per_model"], "retained_rule": {n: RULE_FR[rule_of({"rule": r})]
+            for n, r in val_rules["retained"].items()}, "labels": {n: g[0] for n, g in GEN.items()}}
+
 order = [r["id"] for r in rows]
-rows.sort(key=lambda r: (r["split"] != "test", order.index(r["id"])))
+rows.sort(key=lambda r: (r["split"] != "test", order.index(anchor.get(r["id"], r["id"])), order.index(r["id"])))
 
 # Checkpoint selection curves (validation metrics per checkpoint)
 selection = []
@@ -503,11 +594,76 @@ for i in range(len(z["idx"])):
     slices.append(s)
 seg = {"size": 128, "models": [{"key": k, "short": s, "label": l, "row": r} for k, s, l, r in MODELS], "slices": slices}
 
+# Uncertainty of the generators (val_uncertainty.json, maps in runs/uncertainty/*.pt), compared with results.md
+UNC_MD = {"sd-finetune-flow": "sd-finetune, pixel flow", "sd-finetune-diffusion-sd": "sd-finetune, diffusion, SD condition",
+          "noise0.3-flow": "noise0.3, pixel flow"}
+SCORES = ("entropy", "mutual information", "disagreement")
+LEVELS, HMAX = 15, float(np.log(4))
+u_json = json.load(open(os.path.join(UNC, "val_uncertainty.json")))
+t_um, t_rev = tables(section(SAMPLING, "1. Uncertainty maps (validation)"), ffill=1)[:2]
+def pack4(h):
+    q = np.clip(np.round(h.reshape(-1) / HMAX * LEVELS), 0, LEVELS).astype(np.uint8)
+    return base64.b64encode((q[0::2] | q[1::2] << 4).tobytes()).decode()
+unc_models, unc_maps = [], {str(s["idx"]): {} for s in slices}
+for name, md in UNC_MD.items():
+    j = u_json["models"][name]
+    g = lambda col: t_um.get(md, col)
+    same(j["dice"][0], g("Dice"), f"{name} uncertainty Dice")
+    same(j["invalid"], g("Invalid raw"), f"{name} uncertainty invalid")
+    same(j["error_pixels"], g("Error pixels"), f"{name} error pixels")
+    for field, col in (("auroc", "AUROC, all pixels: entropy / MI / disagreement"), ("auroc_region", "AUROC, region")):
+        for score, cell in zip(SCORES, g(col).split("/")):
+            same(j[field][score], cell, f"{name} {field} {score}")
+    for keys, col in ((("mean of 16", "1 sample"), "ECE (%), all pixels: mean of 16 / 1 sample"),
+                      (("mean of 16, region", "1 sample, region"), "ECE (%), region")):
+        for key, cell in zip(keys, g(col).split("/")):
+            same(j["ece"][key], cell, f"{name} ECE {key}")
+
+    d = torch.load(os.path.join(RUNS, "uncertainty", f"{name}.pt"), weights_only=True)
+    err = d["err"].flatten(1).sum(1).double().numpy()
+    n = len(err)
+    assert n == int(facts["val_slices"]) and int(err.sum()) == j["error_pixels"]
+    review = {}
+    for score in SCORES + ("oracle",):
+        s_slice = err if score == "oracle" else d[score].float().flatten(1).sum(1).numpy()
+        order_ = np.argsort(-s_slice, kind="stable") if score == "oracle" else \
+            torch.tensor(s_slice).argsort(descending=True).numpy()  # the ordering of val_uncertainty.py
+        curve = np.concatenate([[0], np.cumsum(err[order_])]) / err.sum() * 100
+        key = "oracle (error pixels)" if score == "oracle" else score
+        md_score = "oracle" if score == "oracle" else score
+        for c, k in enumerate((5, 10, 20)):
+            m = round(k * n / 100)
+            # the oracle ranking can differ among slices with equal error counts; the share cannot
+            assert abs(curve[m] - j["top"][key][str(k)]["errors"]) < 1e-9, (name, score, k)
+            row = next(r for r in t_rev.rows if r[0] == md and r[1] == md_score)
+            same(curve[m], row[2 + 2 * c], f"{name} review {score} {k}")
+            if score != "oracle":
+                inv = j["top"][key][str(k)]["invalid"] * j["invalid"] / 100
+                assert row[3 + 2 * c] == f"{round(inv)} / {j['invalid']}", (name, score, k, row)
+        review[score] = [round(float(v), 3) for v in curve]
+    random_row = next(r for r in t_rev.rows if r[1] == "random")
+    for c, k in enumerate((5, 10, 20)):
+        same(100 * round(k * n / 100) / n, random_row[2 + 2 * c], f"random {k}")
+    unc_models.append({"key": name, "label": GEN[name][0], "md": md, "dice": r2(j["dice"][0]), "invalid": j["invalid"],
+                       "error_pixels": j["error_pixels"], "region_pixels": j["region_pixels"],
+                       "auroc": {k: round(v, 1) for k, v in j["auroc"].items()},
+                       "auroc_region": {k: round(v, 1) for k, v in j["auroc_region"].items()},
+                       "ece": {k: round(v, 2) for k, v in j["ece"].items()}, "review": review})
+    assert np.array_equal(d["scans"][z["idx"]].numpy(), z["scans"]) and np.array_equal(d["gt"][z["idx"]].numpy(), z["gt"])
+    for i in z["idx"]:
+        h = d["entropy"][i].float().numpy()
+        unc_maps[str(int(i))][name] = {"entropy": pack4(h), "err": pack2(d["err"][i].numpy()),
+                                       "valid": not bool(d["invalid"][i]), "wrong": int(d["err"][i].sum()),
+                                       "hmax": round(float(h.max()), 3)}
+uncertainty = {"K": u_json["K"], "steps": u_json["steps"], "bins": u_json["bins"], "slices": n, "levels": LEVELS,
+               "hmax": HMAX, "models": unc_models, "maps": unc_maps}
+
 def git(*args, cwd="."):
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True).stdout.strip()
 
 print(f"{len(rows)} rows ({sum(r['split'] == 'val' for r in rows)} val, {sum(r['split'] == 'test' for r in rows)} test), "
-      f"{len(selection)} selection curves, {len(losses)} loss curves, {len(slices)} slices")
+      f"{len(selection)} selection curves, {len(losses)} loss curves, {len(slices)} slices, "
+      f"{len(unc_models)} uncertainty models")
 METRICS = ("dice", "rv", "myo", "lv", "dice_post", "av_raw", "inv_raw", "av_post", "inv_post")
 json_only = sorted({(r["id"], f) for r in rows if r["source"].endswith(".json") for f in METRICS
                     if r[f] is not None} - verified)
@@ -521,7 +677,8 @@ for f in sorted({f for _, f in json_only}):
 meta = {"notes_commit": git("rev-parse", "--short", "HEAD", cwd=NOTES), "repo_commit": git("rev-parse", "--short", "HEAD"),
         "compared": checked["md"], "json_only": len(json_only)}
 os.makedirs(OUT, exist_ok=True)
-data = {"models": rows, "selection": selection, "losses": losses, "facts": facts, "slices": seg, "meta": meta}
+data = {"models": rows, "selection": selection, "losses": losses, "facts": facts, "slices": seg,
+        "uncertainty": uncertainty, "sampling": sampling, "meta": meta}
 for k, v in data.items():
     with open(os.path.join(OUT, f"{k}.json"), "w") as f:
         json.dump(v, f, ensure_ascii=False, separators=(",", ":"))
