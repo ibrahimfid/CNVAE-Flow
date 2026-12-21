@@ -9,6 +9,7 @@
 <script src="data/bundle.js"></script>
 <script src="assets/common.js"></script>
 <script src="assets/seg.js" defer></script>
+<script src="assets/uncertainty.js" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">Aller au contenu</a>
@@ -65,6 +66,35 @@
   <div class="seg-grid" id="grid"></div>
   <p class="caption" id="models"></p>
   <p class="caption">Première ligne : classes superposées à l'IRM. Seconde ligne : pixels dont l'étiquette diffère de la référence, en jaune. Dice 2D de la tranche (VD, MYO, VG) calculé par <code>build_data.py</code> à partir des masques ; il ne figure pas dans results.md et n'est pas comparable au Dice 3D des tableaux. « – » : classe absente de la prédiction et de la référence <span id="emptygt"></span>. Faire glisser une image pour la déplacer quand le zoom est supérieur à 1×, molette pour zoomer.</p>
+
+  <h2 id="cartes">Cartes d'incertitude</h2>
+  <p>Même tranche, trois générateurs : le flow conditionné par l'IRM sur les latents SD affinés, la diffusion conditionnée par le latent SD de l'IRM, et le flow sur les latents noise0.3. Pour chaque pixel, <span class="term" tabindex="0" data-tip="entropy">l'entropie de la moyenne</span> de <span class="unc-k"></span> échantillons, et, en dessous, les pixels où l'argmax de cette moyenne diffère de la vérité terrain. Ces prédictions ne sont pas celles de la grille ci-dessus (moyenne de 8, autre tirage du bruit) : elles viennent de <code>uncertainty/val_uncertainty.py</code>.</p>
+  <div class="controls" role="group" aria-label="Cartes d'incertitude">
+    <label>Opacité de l'entropie <input type="range" id="uopacity" min="0" max="100" step="5"></label>
+  </div>
+  <div class="legend" id="ulegend"></div>
+  <div class="seg-grid unc-grid" id="ugrid"></div>
+  <p class="caption">Entropie quantifiée sur 16 niveaux pour l'affichage ; les pixels du premier niveau (moins de 0,05 nat) ne sont pas colorés. Le maximum indiqué est celui de la carte non quantifiée. « Valide » : prédiction anatomiquement valide selon AnatomicalValidityChecker. Le zoom et le déplacement sont communs à toutes les images de la page.</p>
+
+  <h2 id="incertitude">Incertitude</h2>
+  <p>Mesures calculées sur les <span class="unc-n"></span> tranches de validation, <span class="unc-k"></span> échantillons par tranche, <span data-fact="steps"></span> pas, graine de bruit <span data-fact="seed"></span>. La prédiction est l'argmax de la moyenne des probabilités ; une erreur est un pixel où elle diffère de la vérité terrain.</p>
+  <dl class="defs" id="udefs"></dl>
+
+  <h3>Erreurs repérées par l'incertitude, par pixel (AUROC, %)</h3>
+  <div class="table-wrap"><table id="auroc"><caption class="caption">Région : pixels où la vérité terrain ou au moins un échantillon n'est pas du fond ; hors de la région, aucune erreur n'est possible.</caption><thead></thead><tbody></tbody></table></div>
+
+  <h3>Calibration (ECE, %)</h3>
+  <div class="table-wrap"><table id="ece"><caption class="caption">« 1 échantillon » : le premier échantillon du même tirage, seul. Une valeur plus basse est meilleure.</caption><thead></thead><tbody></tbody></table></div>
+
+  <h3>Revue des tranches les plus incertaines</h3>
+  <div class="controls" role="group" aria-label="Courbe de revue">
+    <label>Modèle <select id="revmodel"></select></label>
+    <label>Score de la tranche <select id="revscore"></select></label>
+  </div>
+  <div class="legend" aria-hidden="true"><span><span class="line"></span>tri par incertitude</span><span><span class="line dash"></span>ordre idéal</span><span><span class="line thin"></span>hasard</span></div>
+  <div class="chart" id="review"></div>
+  <p class="readout" id="review-r" aria-live="polite"></p>
+  <p class="caption" id="revcap"></p>
 
   <h2>Curseur de comparaison</h2>
   <div class="controls" role="group" aria-label="Curseur">

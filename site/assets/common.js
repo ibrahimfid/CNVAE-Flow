@@ -39,6 +39,7 @@ const CLASSES = [
   { key: "lv", name: "VG (LV)", color: "#ee6677" },
 ];
 const ERR_COLOR = "#ccbb44";
+const RULES = ["moyenne", "moyenne des valides", "plus proche valide", "un échantillon"];
 
 const TIPS = {
   dice: () => `Coefficient de Dice 3D par volume (fond exclu), moyenné sur les volumes ; « Dice » est la moyenne des trois classes VD, MYO et VG. Test : ${fact("test_volumes")} volumes complets. Validation : ${fact("val_volumes")} volumes partiels de ${fact("val_min")} à ${fact("val_max")} tranches ; les valeurs des deux splits ne sont pas comparables.`,
@@ -49,8 +50,16 @@ const TIPS = {
   av: () => "Validité anatomique : pourcentage de tranches sans aucune violation selon AnatomicalValidityChecker (trou, plusieurs composantes d'une classe, VD séparé du myocarde, contact VG–VD, contact VG–fond). Calculée par tranche.",
   invalid: () => "Nombre de tranches qui présentent au moins une violation anatomique.",
   post: () => "Post-traitement du masque discrétisé, tranche par tranche : on garde la plus grande composante 8-connexe de VD, MYO et VG, puis on bouche les trous de leur union. Les règles de contact et de connexion ne sont pas corrigées.",
-  ms: () => `Médiane du temps par batch complet de ${fact("batch")} tranches sur MPS (Apple M4), après un batch de chauffe, transfert des étiquettes sur le CPU compris. Le second nombre inclut l'encodage SD de l'IRM (environ ${fact("sd_enc_ms")} ms par batch). Mesuré sur le test uniquement.`,
-  samples: () => `« Moyenne de ${fact("batch")} » : moyenne des probabilités softmax de ${fact("batch")} échantillons décodés séparément, ${fact("steps")} pas d'intégration.`,
+  ms: () => `Médiane du temps par batch complet de ${fact("batch")} tranches sur MPS (Apple M4), après un batch de chauffe, transfert des étiquettes sur le CPU compris. Le second nombre inclut l'encodage SD de l'IRM (environ ${fact("sd_enc_ms")} ms par batch). Modèles retenus : mesuré sur le test par un script séparé. Lignes des règles d'échantillonnage : mesuré dans le run des règles, contrôle d'AnatomicalValidityChecker compris ; à ne comparer qu'entre les règles d'un même modèle.`,
+  samples: () => `K : nombre d'échantillons par tranche, ${fact("steps")} pas d'intégration chacun, décodés séparément. « 1 » pour un modèle déterministe ou un seul échantillon.`,
+  rule: () => "Règle d'échantillonnage, appliquée aux K mêmes échantillons. Moyenne : argmax de la moyenne des probabilités softmax. Moyenne des valides : même chose sur les seuls échantillons anatomiquement valides. Plus proche valide : l'échantillon valide le plus proche (L1) de la moyenne des probabilités. Les deux dernières reviennent à la moyenne quand aucun échantillon n'est valide ; la validité est jugée sans la vérité terrain.",
+  entropy: () => `Entropie de la moyenne des probabilités des ${D.uncertainty.K} échantillons, H(p̄) = −Σ p̄ log p̄, en nats ; de 0 (tous les échantillons certains et d'accord) à ln 4 ≈ 1,39 (quatre classes équiprobables). Elle mélange le désaccord entre échantillons et l'incertitude propre à chacun.`,
+  mi: () => "Information mutuelle : entropie de la moyenne moins moyenne des entropies des échantillons. Seule la part due au désaccord entre échantillons reste ; elle est nulle si tous donnent les mêmes probabilités.",
+  disagreement: () => `Désaccord : 1 − n / ${D.uncertainty.K}, où n est le nombre d'échantillons qui donnent l'étiquette la plus fréquente. Avec ${D.uncertainty.K} échantillons il prend peu de valeurs, et il est nul partout où les échantillons s'accordent, qu'ils aient raison ou non.`,
+  auroc: () => "Aire sous la courbe ROC de la carte d'incertitude prise comme détecteur des pixels erronés : probabilité qu'un pixel erroné tiré au hasard soit plus incertain qu'un pixel correct tiré au hasard. 50 % : pas mieux que le hasard ; 100 % : séparation parfaite. Sur tous les pixels, le fond loin du cœur, sans erreur ni incertitude, la gonfle ; d'où la seconde valeur, restreinte à la région où une erreur est possible.",
+  ece: () => `Erreur de calibration attendue : les pixels sont répartis en ${D.uncertainty.bins} intervalles de confiance de même largeur (confiance : probabilité de la classe prédite) ; dans chacun on compare la confiance moyenne à la part de pixels corrects, et on moyenne ces écarts pondérés par le nombre de pixels. 0 : confiance égale à la justesse observée.`,
+  review: () => "On trie les tranches de la plus incertaine à la moins incertaine et on trace la part de tous les pixels erronés du split contenue dans les x % premières, comme si un expert relisait ces tranches. Hasard : diagonale. Ordre idéal : tranches triées par leur nombre réel de pixels erronés, inconnu en pratique ; c'est la borne supérieure.",
+  no_valid: () => "Nombre de tranches dont aucun des K échantillons n'est valide. Les règles de filtrage n'y peuvent rien : elles reviennent à la moyenne.",
   epoch: () => "Époque du checkpoint, comptée à partir de 0. Modèles latents : règle pré-enregistrée sur la validation (Dice le plus élevé, puis le moins de tranches invalides après post-traitement, puis l'époque la plus précoce). CNVAE pixel : meilleure perte de validation.",
   seed: () => "Graine d'entraînement. Les modèles latents d'un même run partagent la graine de l'autoencodeur.",
   split: () => `Test : ${fact("test_slices")} tranches, ${fact("test_volumes")} volumes complets, une évaluation par modèle retenu. Validation : ${fact("val_slices")} tranches tirées par tranche, qui partagent des patients avec l'entraînement ; valeurs optimistes.`,
@@ -67,6 +76,7 @@ const METRICS = [
   { key: "inv_raw", label: "Invalides brutes", short: "Inv. brutes", digits: 0, better: "low", tip: "invalid" },
   { key: "av_post", label: "AV post (%)", short: "AV post", digits: 2, better: "high", tip: "post", scale: [0, 100] },
   { key: "inv_post", label: "Invalides post", short: "Inv. post", digits: 0, better: "low", tip: "post" },
+  { key: "no_valid", label: "Sans échantillon valide", short: "Sans valide", digits: 0, better: "low", tip: "no_valid" },
   { key: "ms", label: "ms / batch", digits: 0, better: "low", tip: "ms", log: true },
 ];
 function fmtMetric(m, v) {

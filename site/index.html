@@ -44,9 +44,8 @@
     <label>Graine <select id="seed"></select></label>
     <label>Famille <select id="family"></select></label>
     <label>Espace <select id="space"></select></label>
-    <label>Échantillons <select id="samples">
-      <option value="">tous</option><option value="1">1</option><option value="8">moyenne de 8</option>
-    </select></label>
+    <label>K <select id="k"></select></label>
+    <label>Règle <select id="rule"></select></label>
     <label>Recherche <input type="search" id="q" placeholder="flow, diffusion, ref…"></label>
     <div class="actions">
       <button type="button" id="csv">Exporter en CSV</button>
@@ -58,7 +57,7 @@
   <div class="table-wrap">
     <table id="results">
       <caption class="caption">
-        Ligne marquée d'un filet à gauche : CNVAE pixel de référence (Mac, graine 1969). « – » : valeur absente des sources. AV en pourcentage de tranches. Cliquer sur un en-tête pour trier.
+        Ligne marquée d'un filet à gauche : CNVAE pixel de référence (Mac, graine 1969). « – » : valeur absente des sources ou sans objet. K : échantillons par tranche ; une ligne par règle d'échantillonnage et par K évalués. AV en pourcentage de tranches. Cliquer sur un en-tête pour trier.
       </caption>
       <thead></thead>
       <tbody></tbody>

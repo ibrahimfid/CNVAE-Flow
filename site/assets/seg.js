@@ -2,7 +2,8 @@
 
 const SEG = D.slices;
 const N = SEG.size;
-const st = Object.assign({ s: String(SEG.slices[0].idx), v: "raw", op: "55", z: "1", cx: String(N / 2), cy: String(N / 2), m: SEG.models[0].key, x: "50" }, readState());
+const U = D.uncertainty;
+const st = Object.assign({ s: String(SEG.slices[0].idx), v: "raw", op: "55", uop: "70", z: "1", cx: String(N / 2), cy: String(N / 2), m: SEG.models[0].key, x: "50" }, readState());
 const RGB = CLASSES.map((c) => [1, 3, 5].map((i) => parseInt(c.color.slice(i, i + 2), 16)));
 const ERR = [1, 3, 5].map((i) => parseInt(ERR_COLOR.slice(i, i + 2), 16));
 
@@ -21,6 +22,39 @@ function decoded(s) {
   }
   return cache.get(s.idx);
 }
+// Uncertainty maps: entropy quantised on U.levels levels (4 bits per pixel), errors of the mean of U.K samples
+function unpack4(b64) {
+  const p = bytes(b64), out = new Uint8Array(N * N);
+  for (let i = 0; i < p.length; i++) { out[2 * i] = p[i] & 15; out[2 * i + 1] = p[i] >> 4; }
+  return out;
+}
+const ucache = new Map();
+function udecoded(s) {
+  if (!ucache.has(s.idx)) {
+    const m = {};
+    for (const [key, v] of Object.entries(U.maps[s.idx])) m[key] = { entropy: unpack4(v.entropy), err: unpack(v.err) };
+    ucache.set(s.idx, m);
+  }
+  return ucache.get(s.idx);
+}
+// Magma, restricted to [0.2, 1] so that low levels stay visible on the MRI
+const MAGMA = ["#3b0f70", "#641a80", "#8c2981", "#b73779", "#de4968", "#f7705c", "#fe9f6d", "#fecf92", "#fcfdbf"]
+  .map((c) => [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16)));
+function magma(t) {
+  const x = Math.max(0, Math.min(1, t)) * (MAGMA.length - 1), i = Math.min(MAGMA.length - 2, Math.floor(x)), f = x - i;
+  return MAGMA[i].map((v, k) => v + f * (MAGMA[i + 1][k] - v));
+}
+function uimage(d, map, mode) {
+  const img = new ImageData(N, N), a = +st.uop / 100;
+  for (let i = 0; i < N * N; i++) {
+    let c = [d.scan[i], d.scan[i], d.scan[i]];
+    if (mode === "entropy" && map[i]) { const m = magma(map[i] / U.levels); c = c.map((v, k) => (1 - a) * v + a * m[k]); }
+    if (mode === "err" && map[i]) c = ERR;
+    img.data.set([c[0], c[1], c[2], 255], 4 * i);
+  }
+  return img;
+}
+
 const current = () => SEG.slices.find((s) => String(s.idx) === st.s) || SEG.slices[0];
 
 // Render a 128 x 128 image: scan, then class colours (mode "mask") or error pixels (mode "diff")
@@ -90,6 +124,28 @@ function buildGrid() {
   }
 }
 
+function buildUGrid() {
+  const grid = $("#ugrid");
+  grid.replaceChildren();
+  for (const row of ["entropy", "err"]) {
+    grid.append(el("div", { class: "rowlabel", text: row === "entropy" ? "Entropie de la moyenne, superposée à l'IRM" : `Erreurs de la moyenne de ${U.K} échantillons` }));
+    for (const m of U.models) {
+      const fig = el("figure", {});
+      if (row === "entropy") fig.append(el("div", { class: "head", text: m.label }));
+      const c = el("canvas", { width: 384, height: 384, "data-row": row, "data-key": m.key,
+        "aria-label": `${m.label}, ${row === "entropy" ? "entropie" : "erreurs"}` });
+      attachNav(c);
+      fig.append(c, el("figcaption", { "data-ucap": `${row}:${m.key}` }));
+      grid.append(fig);
+    }
+  }
+  const stops = Array.from({ length: 9 }, (_, i) => `rgb(${magma(i / 8).map(Math.round).join(",")}) ${(100 * i) / 8}%`);
+  $("#ulegend").replaceChildren(
+    el("span", {}, el("span", { class: "ramp", style: `background:linear-gradient(to right, ${stops.join(", ")})`, "aria-hidden": "true" }),
+      `entropie, de ${fmt(U.hmax / U.levels / 2, 2)} à ${fmt(U.hmax, 2)} nats (ln 4)`),
+    el("span", {}, el("span", { class: "swatch", style: `background:${ERR_COLOR}` }), "pixel erroné"));
+}
+
 function paint() {
   const s = current(), d = decoded(s);
   for (const c of $$("#grid canvas")) {
@@ -97,6 +153,8 @@ function paint() {
     const labels = key === "scan" ? null : key === "gt" ? d.gt : d.pred[key][st.v];
     draw(c, image(d, labels, row === "diff" ? "diff" : "mask"));
   }
+  const um = udecoded(s);
+  for (const c of $$("#ugrid canvas")) draw(c, uimage(d, um[c.dataset.key][c.dataset.row], c.dataset.row));
   const cmp = $("#cmp"), x = +st.x / 100;
   draw(cmp, image(d, d.gt, "mask"), [0, x]);
   draw(cmp, image(d, d.pred[st.m][st.v], "mask"), [x, 1]);
@@ -107,6 +165,11 @@ function paint() {
 
 function captions() {
   const s = current();
+  for (const f of $$("[data-ucap]")) {
+    const [row, key] = f.dataset.ucap.split(":"), m = U.maps[s.idx][key];
+    f.textContent = row === "entropy" ? `Maximum ${fmt(m.hmax, 2)} nats`
+      : `${fmt(m.wrong, 0)} pixels erronés · ${m.valid ? "valide" : "invalide"}`;
+  }
   for (const f of $$("[data-cap]")) {
     const [row, key] = f.dataset.cap.split(":");
     if (key === "scan") f.textContent = `Tranche ${s.idx}, volume ${s.volume}, ${s.ed ? "ED" : "ES"}`;
@@ -145,6 +208,7 @@ function update() {
   for (const b of $$("#zoom button")) b.setAttribute("aria-pressed", String(b.dataset.v === st.z));
   $("#slice").value = st.s;
   $("#opacity").value = st.op;
+  $("#uopacity").value = st.uop;
   $("#split").value = st.x;
   $("#cmpmodel").value = st.m;
   $("#cmplabel").textContent = SEG.models.find((m) => m.key === st.m).short;
@@ -165,6 +229,7 @@ function init() {
   const empty = SEG.slices.filter((s) => s.empty_gt).map((s) => s.idx);
   $("#emptygt").textContent = empty.length ? ` ; la référence des tranches ${empty.join(" et ")} ne contient aucune structure` : "";
   buildGrid();
+  buildUGrid();
   attachNav($("#cmp"));
   const step = (k) => {
     const i = SEG.slices.findIndex((s) => String(s.idx) === st.s);
@@ -177,6 +242,7 @@ function init() {
   for (const b of $$("#variant button")) b.addEventListener("click", () => { st.v = b.dataset.v; update(); });
   for (const b of $$("#zoom button")) b.addEventListener("click", () => { st.z = b.dataset.v; st.cx = String(clampC(+st.cx)); st.cy = String(clampC(+st.cy)); update(); });
   $("#opacity").addEventListener("input", (e) => { st.op = e.target.value; paint(); save(); });
+  $("#uopacity").addEventListener("input", (e) => { st.uop = e.target.value; paint(); save(); });
   $("#split").addEventListener("input", (e) => { st.x = e.target.value; paint(); save(); });
   $("#cmpmodel").addEventListener("change", (e) => { st.m = e.target.value; update(); });
   $("#link").addEventListener("click", copyLink);

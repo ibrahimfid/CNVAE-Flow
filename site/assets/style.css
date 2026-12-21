@@ -195,6 +195,8 @@ dl.defs dd { margin: 0; }
 .seg-grid figcaption { margin-top: 0.25rem; }
 .seg-grid .head { font-size: 0.8125rem; font-weight: 600; color: var(--fg); margin-bottom: 0.2rem; min-height: 2.5em; line-height: 1.25; }
 .seg-grid .rowlabel { grid-column: 1 / -1; font-size: 0.8125rem; color: var(--muted); margin-top: 0.4rem; }
+.seg-grid.unc-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); max-width: 48rem; }
+.legend .ramp { display: inline-block; width: 6rem; height: 0.75rem; vertical-align: -0.05rem; margin-right: 0.35rem; border: 1px solid var(--rule-strong); }
 .slider-view { max-width: 30rem; }
 .slider-view .labels { display: flex; justify-content: space-between; font-size: 0.8125rem; color: var(--muted); }
 .slider-view input[type="range"] { width: 100%; }
@@ -227,6 +229,7 @@ summary { cursor: pointer; color: var(--muted); font-size: 0.875rem; }
   #theme { margin-left: 0; }
 }
 @media (max-width: 34rem) {
+  .seg-grid.unc-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .seg-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   h1 { font-size: 1.35rem; }
   input[type="search"] { min-width: 0; width: 100%; }

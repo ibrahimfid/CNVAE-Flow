@@ -5,13 +5,17 @@ const DEFAULTS = {
   val: ["val-sd-finetune-flow", "val-sd-finetune-cnvae", "val-noise0.3-flow"],
 };
 const WHO = ["A", "B", "C"];
-const st = Object.assign({ split: "test", axis: "full", m: "" }, readState());
+const st = Object.assign({ split: "test", axis: "full", m: "", rule: "", k: "" }, readState());
 let picked = st.m ? st.m.split(",") : DEFAULTS[st.split];
 
 function rowsOf(split) { return D.models.filter((r) => r.split === split); }
+function shown(r) {
+  return (!st.k || String(r.samples) === st.k) &&
+    (!st.rule || (st.rule === "aucune" ? r.rule == null : r.rule === st.rule));
+}
 
 function fillSelect(sel, k) {
-  const rows = rowsOf(st.split);
+  const rows = rowsOf(st.split).filter((r) => shown(r) || r.id === picked[k]);
   const groups = [...new Set(rows.map((r) => r.family))];
   sel.replaceChildren(
     ...(k === 2 ? [el("option", { value: "", text: "aucun" })] : []),
@@ -92,6 +96,8 @@ function deltas(models, ref) {
 function render() {
   for (const b of $$("#split button")) b.setAttribute("aria-pressed", String(b.dataset.v === st.split));
   for (const b of $$("#axis button")) b.setAttribute("aria-pressed", String(b.dataset.v === st.axis));
+  $("#rule").value = st.rule;
+  $("#k").value = st.k;
   [0, 1, 2].forEach((k) => fillSelect($("#m" + k), k));
   const models = picked.filter(Boolean).map((id) => byId[id]).filter((r) => r && r.split === st.split);
   const ref = REF[st.split];
@@ -109,7 +115,7 @@ function render() {
     el("th", { scope: "row" }, term(r.m.label, r.m.tip)),
     ...r.cells.map((v) => el("td", { class: "num" + (v == null ? " na" : ""), text: v == null ? "–" : fmtMetric(r.m, v) })),
     ...r.ds.map((d, k) => el("td", { class: "num" + (d == null ? " na" : ""), text: fmtSigned(d, r.digs[k]) })))));
-  writeState({ split: st.split, axis: st.axis, m: picked.filter(Boolean).join(",") });
+  writeState({ split: st.split, axis: st.axis, rule: st.rule, k: st.k, m: picked.filter(Boolean).join(",") });
   return t;
 }
 
@@ -121,6 +127,10 @@ function init() {
     render();
   });
   for (const b of $$("#axis button")) b.addEventListener("click", () => { st.axis = b.dataset.v; render(); });
+  const opt = (sel, values, all) => sel.replaceChildren(el("option", { value: "", text: all }), ...values.map((v) => el("option", { value: v, text: v })));
+  opt($("#rule"), [...RULES, "aucune"], "toutes");
+  opt($("#k"), [...new Set(D.models.map((r) => r.samples).filter((k) => k != null))].sort((a, b) => a - b).map(String), "tous");
+  for (const id of ["rule", "k"]) $("#" + id).addEventListener("change", (e) => { st[id] = e.target.value; render(); });
   [0, 1, 2].forEach((k) => $("#m" + k).addEventListener("change", (e) => { picked[k] = e.target.value; picked = [...picked]; render(); }));
   $("#link").addEventListener("click", copyLink);
   $("#csv").addEventListener("click", () => {

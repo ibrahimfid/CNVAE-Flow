@@ -56,6 +56,24 @@
   </div>
   <p>Les classements peuvent aussi s'inverser entre validation et test : le flow conditionné par Pix2Rep est sous le flow à condition SD sur la validation (<span data-fact="p2r_val"></span> contre <span data-fact="sdflow_val"></span>) et au-dessus sur le test (<span data-fact="p2r_test"></span> contre <span data-fact="sdflow_test"></span>).</p>
 
+  <h2>Incertitude et règles d'échantillonnage</h2>
+  <h3>Gain modeste du tri par incertitude</h3>
+  <p id="reviewtext"></p>
+  <ul class="prose">
+    <li>Le score d'une tranche est la somme de sa carte d'incertitude. Il croît avec la longueur des contours, comme le nombre de pixels erronés ; la part du classement qui vient de la seule taille des structures n'a pas été mesurée.</li>
+    <li>Les tranches invalides sont peu nombreuses sur la validation, et seule une minorité d'entre elles figure parmi les 10 % les plus incertaines (voir results.md) : l'incertitude par pixel ne signale pas bien les défauts anatomiques.</li>
+    <li>Ces mesures portent sur la validation seulement (<span data-fact="val_slices"></span> tranches qui partagent des patients avec l'entraînement), une graine.</li>
+  </ul>
+  <h3>Tranches sans aucun échantillon valide</h3>
+  <p>Les règles « plus proche valide » et « moyenne des valides » ne peuvent rien quand aucun des K échantillons n'est valide : elles reviennent alors à la moyenne. Sur le test, pour les deux flows évalués avec « plus proche valide », les tranches invalides brutes qui restent sont exactement celles-là. Seul un plus grand nombre d'échantillons pourrait changer ces tranches ; l'effet de K sur la validation est donné dans le tableau.</p>
+  <div class="table-wrap">
+    <table id="novalid">
+      <caption class="caption" id="novalidcap"></caption>
+      <thead></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+
   <h2>Protocole d'évaluation</h2>
   <ul class="prose">
     <li>Le split est fait par tranche, pas par patient. La validation partage des patients avec l'entraînement : ses valeurs sont optimistes. Ses <span data-fact="val_volumes"></span> volumes sont partiels (<span data-fact="val_min"></span> à <span data-fact="val_max"></span> tranches), si bien que son Dice ne se compare pas à celui du test.</li>
