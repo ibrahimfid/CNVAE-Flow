@@ -20,9 +20,44 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--objective",
         type=str,
-        choices=["flow", "regression"],
-        help="Rectified flow, or direct regression of the latent from the MRI.",
+        choices=["flow", "diffusion", "regression"],
+        help="Rectified flow, diffusion with v-prediction, or direct regression of the latent from the MRI.",
         default="flow",
+    )
+
+    parser.add_argument(
+        "--condition",
+        type=str,
+        choices=["pixels", "sd", "pix2rep", "none"],
+        help="MRI encoder: convolutions on pixels, Stable Diffusion latent (needs scan_latents.pt), frozen Pix2Rep-v2 features, or no condition.",
+        default="pixels",
+    )
+
+    parser.add_argument(
+        "--source",
+        type=str,
+        choices=["noise", "image"],
+        help="Start of the flow: Gaussian noise, or the Stable Diffusion latent of the MRI plus noise (needs --condition sd).",
+        default="noise",
+    )
+
+    parser.add_argument(
+        "--source_noise",
+        type=float,
+        help="Std of the noise added to the MRI latent with --source image.",
+        default=0.5,
+    )
+
+    parser.add_argument(
+        "--prior_path",
+        type=str,
+        help="If set, train a ControlNet on this locked LatentFlow checkpoint trained with --condition none.",
+    )
+
+    parser.add_argument(
+        "--pix2rep_path",
+        type=str,
+        help="Pix2Rep-v2 pretraining checkpoint. Downloaded from the Hugging Face Hub if not set.",
     )
 
     parser.add_argument(
@@ -113,7 +148,8 @@ def main(flags: argparse.Namespace):
     device = setup_device()
     print(f"Device: {device}")
 
-    data_module = LatentDataModule(flags.latents, flags.batch_size, flags.augment)
+    scans = "sd" if flags.condition == "sd" else "pixels"
+    data_module = LatentDataModule(flags.latents, flags.batch_size, flags.augment, scans)
 
     L.seed_everything(flags.seed)
 
@@ -124,7 +160,15 @@ def main(flags: argparse.Namespace):
         cond_channels=flags.cond_channels,
         lr=flags.lr,
         max_epochs=flags.epochs,
+        condition=flags.condition,
+        source=flags.source,
+        source_noise=flags.source_noise,
+        control=flags.prior_path is not None,
+        pix2rep_path=flags.pix2rep_path,
     )
+
+    if flags.prior_path:
+        model.load_prior(LatentFlow.load_from_checkpoint(flags.prior_path, map_location="cpu"))
 
     trainer = L.Trainer(
         accelerator="auto",

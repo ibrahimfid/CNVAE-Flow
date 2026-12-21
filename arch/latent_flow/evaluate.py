@@ -6,7 +6,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from arch.latent_flow.data import LATENTS_PATH, denormalise, load_stats
+from arch.latent_cnvae.latent_cnvae import LatentCNVAE
+from arch.latent_flow.data import LATENTS_PATH, denormalise, load_scan_latents, load_stats
 from arch.latent_flow.latent_flow import LatentFlow
 from arch.mask_ae.mask_ae import MaskAE
 from arch.mask_ae.postprocess import postprocess
@@ -22,13 +23,21 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--flow_path",
         type=str,
-        help="Path to a LatentFlow checkpoint trained with --objective flow.",
+        nargs="+",
+        help="Paths to LatentFlow checkpoints trained with --objective flow or diffusion.",
+        default=[],
     )
 
     parser.add_argument(
         "--regression_path",
         type=str,
         help="Path to a LatentFlow checkpoint trained with --objective regression.",
+    )
+
+    parser.add_argument(
+        "--cnvae_path",
+        type=str,
+        help="Path to a LatentCNVAE checkpoint.",
     )
 
     parser.add_argument(
@@ -41,14 +50,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--latents",
         type=str,
-        help="Directory of test.pt and stats.pt from arch/mask_ae/encode.py.",
+        help="Directory of test.pt and stats.pt from arch/mask_ae/encode.py, and scan_latents.pt for models conditioned on Stable Diffusion latents.",
         default=LATENTS_PATH,
     )
 
     parser.add_argument(
         "--steps",
         type=int,
-        help="Number of Euler steps of the flow.",
+        help="Number of Euler (flow) or DDIM (diffusion) steps.",
         default=20,
     )
 
@@ -141,7 +150,7 @@ def report(name: str, r: dict, ms: float | None=None):
 
 @torch.no_grad()
 def main(flags: argparse.Namespace):
-    assert flags.flow_path or flags.regression_path
+    assert flags.flow_path or flags.regression_path or flags.cnvae_path
 
     device = setup_device()
     print(f"Device: {device}")
@@ -158,29 +167,50 @@ def main(flags: argparse.Namespace):
     def decode(z: torch.Tensor) -> torch.Tensor:
         return torch.softmax(ae.decode(denormalise(z, stats)), dim=1)
 
+    # Written by arch/sd_vae/encode_scans.py, for the models on scan latents
+    sd_path = os.path.join(flags.latents, "scan_latents.pt")
+    sd_scans = load_scan_latents(flags.latents)["test"] if os.path.exists(sd_path) else None
+
+    def inputs(model: LatentFlow) -> torch.Tensor:
+        if model.hparams.condition == "sd":
+            assert sd_scans is not None
+            return sd_scans
+        return scans
+
     methods = {
         "mask AE reconstruction": lambda b: torch.softmax(ae.decode(test["latents"][b].to(device)), dim=1),
     }
 
-    if flags.flow_path:
-        flow = LatentFlow.load_from_checkpoint(flags.flow_path, map_location=device).eval()
-        assert flow.is_flow
+    def add_generator(name: str, model: LatentFlow):
+        x = inputs(model)
 
-        def flow_mean(b: slice) -> torch.Tensor:
-            x = scans[b].to(device).repeat_interleave(flags.samples, dim=0)
-            p = decode(flow.sample(x, flags.steps, generator))
+        def mean(b: slice) -> torch.Tensor:
+            xb = x[b].to(device).repeat_interleave(flags.samples, dim=0)
+            p = decode(model.sample(xb, flags.steps, generator))
             return p.view(-1, flags.samples, *p.shape[1:]).mean(1)
 
-        methods["flow, 1 sample"] = lambda b: decode(flow.sample(scans[b].to(device), flags.steps, generator))
-        methods[f"flow, mean of {flags.samples}"] = flow_mean
+        methods[f"{name}, 1 sample"] = lambda b: decode(model.sample(x[b].to(device), flags.steps, generator))
+        methods[f"{name}, mean of {flags.samples}"] = mean
+
+    for path in flags.flow_path:
+        model = LatentFlow.load_from_checkpoint(path, map_location=device).eval()
+        assert not model.is_regression
+        # Paths are <logs>/latent_flow_acdc/<model_name>/checkpoints/<file>
+        add_generator(f"{model.hparams.objective} {path.split('/')[-3]}", model)
 
     if flags.regression_path:
         regression = LatentFlow.load_from_checkpoint(flags.regression_path, map_location=device).eval()
-        assert not regression.is_flow
-        methods["regression"] = lambda b: decode(regression.sample(scans[b].to(device)))
+        assert regression.is_regression
+        x = inputs(regression)
+        methods["regression"] = lambda b: decode(regression.sample(x[b].to(device)))
+
+    if flags.cnvae_path:
+        assert sd_scans is not None
+        cnvae = LatentCNVAE.load_from_checkpoint(flags.cnvae_path, map_location=device).eval()
+        methods["latent CNVAE"] = lambda b: decode(cnvae.inference(sd_scans[b].to(device)))
 
     print(f"Test: {len(gt)} slices, {volumes.unique().numel()} volumes; "
-          f"{flags.steps} Euler steps; batch size {flags.batch_size}")
+          f"{flags.steps} steps; batch size {flags.batch_size}")
     print("\n| masks | Dice | RV | MYO | LV | AV slice | invalid | ms / batch |")
     print("|---|---|---|---|---|---|---|---|")
 

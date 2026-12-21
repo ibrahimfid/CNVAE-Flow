@@ -1,3 +1,4 @@
+import copy
 import math
 import torch
 import torch.nn as nn
@@ -47,15 +48,37 @@ class ConditionEncoder(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.net(x)
 
+class LatentConditionEncoder(nn.Module):
+    """
+    Maps a normalised Stable Diffusion latent of the MRI slice, of shape
+    in_channelsx16x16, to channelsx16x16 features.
+    """
+
+    def __init__(self, in_channels: int=4, channels: int=64):
+        super().__init__()
+
+        self.net = nn.Sequential(
+            nn.Conv2d(in_channels, channels, kernel_size=3, padding=1),
+            ResBlock(channels, channels),
+            ResBlock(channels, channels),
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.net(x)
+
 class LatentUNet(nn.Module):
     """
     U-Net on z_channelsx16x16 latents, one residual block per level, with
     average-pooling down and nearest upsampling to 16 / 2^(len(channels) - 1).
 
-    With @flow, the input is the noisy latent x_t concatenated with the
-    condition features, and t enters every block through a sinusoidal
-    embedding. Without, the input is the condition features alone and there is
-    no time embedding.
+    With @flow (flow and diffusion objectives), the input is the noisy latent
+    x_t concatenated with the condition features, if any (cond_channels > 0),
+    and t enters every block through a sinusoidal embedding. Without, the
+    input is the condition features alone and there is no time embedding.
+
+    @control, from ControlBranch, holds one residual per down block and one
+    for the middle block, added to the skip connections and to the output of
+    the middle block.
     """
 
     def __init__(
@@ -102,9 +125,10 @@ class LatentUNet(nn.Module):
         cond: torch.Tensor,
         x_t: torch.Tensor | None=None,
         t: torch.Tensor | None=None,
+        control: list[torch.Tensor] | None=None,
     ) -> torch.Tensor:
         if self.flow:
-            h = self.stem(torch.cat([x_t, cond], dim=1))
+            h = self.stem(x_t if cond is None else torch.cat([x_t, cond], dim=1))
             emb = self.time_mlp(timestep_embedding(t, self.time_dim))
         else:
             h = self.stem(cond)
@@ -115,9 +139,11 @@ class LatentUNet(nn.Module):
             if i > 0:
                 h = F.avg_pool2d(h, 2)
             h = block(h, emb)
-            skips.append(h)
+            skips.append(h if control is None else h + control[i])
 
         h = self.mid(h, emb)
+        if control is not None:
+            h = h + control[-1]
 
         for i, block in enumerate(self.up):
             if i > 0:
@@ -125,3 +151,53 @@ class LatentUNet(nn.Module):
             h = block(torch.cat([h, skips.pop()], dim=1), emb)
 
         return self.out(F.silu(self.norm(h)))
+
+def zero_conv(in_channels: int, out_channels: int) -> nn.Conv2d:
+    conv = nn.Conv2d(in_channels, out_channels, kernel_size=1)
+    nn.init.zeros_(conv.weight)
+    nn.init.zeros_(conv.bias)
+    return conv
+
+class ControlBranch(nn.Module):
+    """
+    ControlNet (Zhang et al., 2023) for a LatentUNet without condition: a
+    trainable copy of its time embedding, stem, down blocks and middle block.
+    The condition features are added to the output of the stem, and each
+    block output gives a residual for the locked U-Net, both through
+    zero-initialised 1x1 convolutions, so that the locked U-Net is unchanged
+    at initialisation.
+    """
+
+    def __init__(self, unet: LatentUNet, cond_channels: int):
+        super().__init__()
+
+        assert unet.flow
+        self.time_dim = unet.time_dim
+        self.time_mlp = copy.deepcopy(unet.time_mlp)
+        self.stem = copy.deepcopy(unet.stem)
+        self.down = copy.deepcopy(unet.down)
+        self.mid = copy.deepcopy(unet.mid)
+
+        self.hint = zero_conv(cond_channels, unet.stem.out_channels)
+        self.zero = nn.ModuleList([
+            zero_conv(block.conv2.out_channels, block.conv2.out_channels)
+            for block in list(self.down) + [self.mid]
+        ])
+
+    def copy_from(self, unet: LatentUNet):
+        for name in ("time_mlp", "stem", "down", "mid"):
+            getattr(self, name).load_state_dict(getattr(unet, name).state_dict())
+
+    def forward(self, cond: torch.Tensor, x_t: torch.Tensor, t: torch.Tensor) -> list[torch.Tensor]:
+        emb = self.time_mlp(timestep_embedding(t, self.time_dim))
+        h = self.stem(x_t) + self.hint(cond)
+
+        out = []
+        for i, block in enumerate(self.down):
+            if i > 0:
+                h = F.avg_pool2d(h, 2)
+            h = block(h, emb)
+            out.append(self.zero[i](h))
+
+        out.append(self.zero[-1](self.mid(h, emb)))
+        return out

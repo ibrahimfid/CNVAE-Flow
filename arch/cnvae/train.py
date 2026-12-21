@@ -123,6 +123,20 @@ def parse_args() -> argparse.Namespace:
     )
     
     parser.add_argument(
+        "--zero_top_prior",
+        action=argparse.BooleanOptionalAction,
+        help="If set, the decoder starts from a fixed zero 4x4 grid instead of a learned one.",
+        default=False,
+    )
+    
+    parser.add_argument(
+        "--spectral_norm",
+        action=argparse.BooleanOptionalAction,
+        help="If set, apply PyTorch spectral normalisation to every convolution.",
+        default=False,
+    )
+    
+    parser.add_argument(
         "--seed",
         type=int,
         help="Seed for train reproducibility. This only affects training, not data split.",
@@ -191,6 +205,8 @@ def main(flags: argparse.Namespace):
         kl_warmup_steps=flags.warmup_steps,
         freeze_decoder=flags.freeze_decoder,
         no_warmup=flags.no_warmup,
+        zero_top_prior=flags.zero_top_prior,
+        spectral_norm=flags.spectral_norm,
     )
     
     if flags.pretrained_nvaeseg_model_path:
