@@ -11,6 +11,8 @@ from utils.const import SEED
 # the first ones are split again in two quarters
 NUM_PARTITIONS = 4
 NUM_QUARTERED = 2
+# Random sets with all conditions, of the size of the sets without one condition
+NUM_BALANCED = 2
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
@@ -20,6 +22,14 @@ def parse_args() -> argparse.Namespace:
         type=int,
         help="Fold whose training patients are split.",
         required=True,
+    )
+
+    parser.add_argument(
+        "--kind",
+        type=str,
+        choices=["parts", "shift"],
+        help="Halves and quarters, or sets without one condition and balanced sets of the same size.",
+        default="parts",
     )
 
     parser.add_argument(
@@ -71,9 +81,33 @@ def make_subsets(conditions: dict[int, int], fold: int, seed: int=SEED) -> dict[
             out.update({f"q{p}{x}": q for x, q in zip("abcd", quarters)})
     return out
 
-def get_subsets(slices: dict[str, torch.Tensor], fold: int) -> dict[str, list[int]]:
+def make_shift_subsets(conditions: dict[int, int], fold: int, seed: int=SEED) -> dict[str, list[int]]:
+    """
+    Sets of 56 of the 70 training patients of a fold: w<c>, without the 14
+    patients of the condition c, and b1, b2, ..., random sets without 2 or 3
+    patients of each condition. TWINS are both in or both out.
+    """
+    rng = np.random.default_rng((seed, fold, 1))
+    groups = {c: [p for p in sorted(conditions) if conditions[p] == c] for c in sorted(set(conditions.values()))}
+    assert all(len(g) == 14 for g in groups.values()) and len(groups) == 5
+    out = {f"w{c}": sorted(p for p in conditions if conditions[p] != c) for c in groups}
+
+    for d in range(1, NUM_BALANCED + 1):
+        removed = []
+        # Three patients of four conditions and two of the other one
+        two = rng.choice(list(groups))
+        for c, patients in groups.items():
+            drawn = rng.choice(patients, 2 if c == two else 3, replace=False)
+            while np.isin(TWINS, drawn).sum() == 1:
+                drawn = rng.choice(patients, len(drawn), replace=False)
+            removed += drawn.tolist()
+        out[f"b{d}"] = sorted(set(conditions) - set(removed))
+    return out
+
+def get_subsets(slices: dict[str, torch.Tensor], fold: int, kind: str="parts") -> dict[str, list[int]]:
     condition = dict(zip(slices["patient"].tolist(), slices["condition"].tolist()))
-    return make_subsets({p: condition[p] for p in get_folds(slices)[fold]["train"]}, fold)
+    make = {"parts": make_subsets, "shift": make_shift_subsets}[kind]
+    return make({p: condition[p] for p in get_folds(slices)[fold]["train"]}, fold)
 
 def write_subset(latents: str, out: str, patient: torch.Tensor, patients: list[int]):
     """
@@ -106,7 +140,7 @@ def main(flags: argparse.Namespace):
     assert torch.load(os.path.join(flags.latents, "train.pt"), weights_only=True, mmap=True)["patients"].tolist() == train
     patient = select(slices, train)["patient"]
 
-    for name, patients in get_subsets(slices, flags.fold).items():
+    for name, patients in get_subsets(slices, flags.fold, flags.kind).items():
         write_subset(flags.latents, f"{flags.latents}-{name}", patient, patients)
         print(f"{name}: {len(patients)} patients, {torch.isin(patient, torch.tensor(patients)).sum()} slices")
 

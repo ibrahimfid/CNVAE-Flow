@@ -9,7 +9,7 @@ from arch.mask_ae.mask_ae import MaskAE
 from arch.patient_cv import components, sample_many
 from arch.patient_cv.data import NUM_FOLDS, TWINS, get_folds, load_slices, select
 from arch.patient_cv.sample import Generator, draw_noise, summarise
-from arch.patient_cv.subsets import NUM_PARTITIONS, NUM_QUARTERED, get_subsets, write_subset
+from arch.patient_cv.subsets import NUM_BALANCED, NUM_PARTITIONS, NUM_QUARTERED, get_subsets, write_subset
 
 @pytest.fixture(scope="module")
 def slices() -> dict[str, torch.Tensor]:
@@ -39,6 +39,22 @@ def test_subsets(slices, k):
         assert not set(s) & set(fold["held"] + fold["val"]) and len(set(s) & set(TWINS)) != 1
     # The partitions are different
     assert len({tuple(s) for s in subsets.values()}) == len(subsets)
+
+@pytest.mark.parametrize("k", range(NUM_FOLDS))
+def test_shift_subsets(slices, k):
+    condition = dict(zip(slices["patient"].tolist(), slices["condition"].tolist()))
+    count = lambda patients: np.bincount([condition[p] for p in patients], minlength=5).tolist()
+    fold = get_folds(slices)[k]
+    subsets = get_subsets(slices, k, "shift")
+    assert subsets == get_subsets(slices, k, "shift") and len(subsets) == 5 + NUM_BALANCED
+
+    for name, s in subsets.items():
+        assert len(set(s)) == 56 and set(s) <= set(fold["train"]) and len(set(s) & set(TWINS)) != 1
+        if name[0] == "w":
+            assert count(s) == [0 if c == int(name[1]) else 14 for c in range(5)]
+        else:
+            assert sorted(count(s)) == [11, 11, 11, 11, 12]
+    assert subsets["b1"] != subsets["b2"]
 
 @pytest.fixture
 def latents(tmp_path, slices):
