@@ -1,0 +1,107 @@
+import argparse
+import copy
+import json
+import os
+import time
+import numpy as np
+import torch
+
+from arch.seg_cnvae.model import build
+from arch.seg_flow.augment import augment
+from arch.seg_flow.train import EMA, WARMUP, load_data, validate
+from utils.const import SEED
+from utils.utils import setup_device
+
+# Share of the steps with a growing weight of the KL terms
+KL_WARMUP = 0.2
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+
+    data = parser.add_mutually_exclusive_group(required=True)
+    data.add_argument("--fold", type=int, help="Fold of arch/patient_cv whose held-out patients are left out.")
+    data.add_argument("--official", type=str, help="Directory of train.pt and val.pt from arch/mask_ae/encode.py: the slices of ACDCDataModule.")
+    parser.add_argument("--out", type=str, help="Output directory: model.pt and history.json.", required=True)
+    parser.add_argument("--encoder", type=str, choices=["unet", "small"], help="Image encoder: multi-scale, or that of the baseline.", default="unet")
+    parser.add_argument("--channels", type=int, help="Channels of the decoder at 128x128. The baseline has 4.", default=4)
+    parser.add_argument("--prior", type=float, help="Weight of the segmentation loss of the masks decoded from the prior means.", default=1.0)
+    parser.add_argument("--no_posterior", action="store_true", help="No mask encoder and no ELBO: the test-time path alone.")
+    parser.add_argument("--beta", type=float, help="Weight of the KL of the posterior to the conditional prior.", default=3.0)
+    parser.add_argument("--flip_only", action="store_true", help="Horizontal flips only, the augmentation of the baseline.")
+    parser.add_argument("--steps", type=int, help="Number of optimiser steps.", default=12000)
+    parser.add_argument("--batch_size", type=int, help="Slices per step.", default=32)
+    parser.add_argument("--lr", type=float, help="Highest learning rate of AdamW.", default=5e-4)
+    parser.add_argument("--seed", type=int, help="Seed of the weights, batches and augmentation. This does not affect the folds.", default=SEED)
+
+    return parser.parse_args()
+
+@torch.no_grad()
+def update_average(average: torch.nn.Module, model: torch.nn.Module, decay: float):
+    """
+    Moving average of the parameters and of the statistics of the batch
+    normalisation. The other buffers (singular vectors of the spectral
+    normalisation, counters) are copied.
+    """
+    torch._foreach_lerp_(list(average.parameters()), list(model.parameters()), 1 - decay)
+    for (name, a), b in zip(average.named_buffers(), model.buffers()):
+        if name.endswith(("running_mean", "running_var")):
+            a.lerp_(b, 1 - decay)
+        else:
+            a.copy_(b)
+
+def main(flags: argparse.Namespace):
+    if os.path.exists(os.path.join(flags.out, "model.pt")):
+        raise FileExistsError(f"{flags.out} already holds a model.")
+    os.makedirs(flags.out, exist_ok=True)
+    device = setup_device()
+    torch.backends.cudnn.benchmark = True
+    torch.manual_seed(flags.seed)
+
+    train, val, patients = load_data(flags)
+    scans, labels = train["scans"].to(device), train["labels"].to(device)
+
+    hparams = vars(flags).copy()
+    model = build(hparams).to(device).train()
+    params = list(model.parameters())
+    average = copy.deepcopy(model).eval().requires_grad_(False)
+    print(f"CNVAE, {'official split' if flags.fold is None else f'fold {flags.fold}'}: {sum(p.numel() for p in params):,} parameters, {len(scans)} slices")
+
+    optimiser = torch.optim.AdamW(params, lr=flags.lr, weight_decay=0.01)
+    schedule = torch.optim.lr_scheduler.OneCycleLR(optimiser, flags.lr, total_steps=flags.steps, pct_start=min(0.3, WARMUP / flags.steps))
+    history, running, start = [], 0.0, time.time()
+    every = max(1, flags.steps // 10)
+
+    for step in range(1, flags.steps + 1):
+        idx = torch.randint(len(scans), (flags.batch_size,), device=device)
+        x, y = scans[idx], labels[idx]
+        if flags.flip_only:
+            if torch.rand(()) < 0.5:
+                x, y = x.flip(-1), y.flip(-1)
+        else:
+            x, y = augment(x, y)
+
+        with torch.autocast(device.type, dtype=torch.bfloat16):
+            loss = model.loss(x, y, gamma=min(1.0, step / (KL_WARMUP * flags.steps)))
+        optimiser.zero_grad(set_to_none=True)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(params, 1.0)
+        optimiser.step()
+        schedule.step()
+        update_average(average, model, min(EMA, step / (step + 10)))
+        running += loss.detach()
+
+        if step % every == 0:
+            mean = running.item() / every
+            assert np.isfinite(mean), f"loss {mean} at step {step}"
+            history.append({"step": step, "loss": mean, **validate(average, "unet", val), "seconds": round(time.time() - start, 1)})
+            running = 0.0
+            print(json.dumps(history[-1]), flush=True)
+
+    # No choice of a checkpoint: the average at the last step is the model
+    torch.save({"model": average.state_dict(), "hparams": hparams, "patients": patients}, os.path.join(flags.out, "model.tmp"))
+    os.replace(os.path.join(flags.out, "model.tmp"), os.path.join(flags.out, "model.pt"))
+    with open(os.path.join(flags.out, "history.json"), "w") as f:
+        json.dump({"flags": hparams, "history": history}, f, indent=1)
+
+if __name__ == "__main__":
+    main(parse_args())

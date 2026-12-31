@@ -1,0 +1,163 @@
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from arch.cnvae.cnvae import CNVAE
+from arch.cnvae.decoder import DecoderCombinerCell
+from arch.nvae.distribution import Normal
+from arch.nvae.encoder import EncoderCombinerCell, ExtendedEncoderCombinerCell
+from arch.seg_flow.model import FeatureNet, Head, segmentation_loss, up
+from utils.const import CARDIAC_WIDTH, MASK_NUM_CLASSES
+
+PIXELS = CARDIAC_WIDTH ** 2
+# Latent groups of the baseline at 16x16, 8x8 and 4x4
+GROUPS = [4, 2, 1]
+
+class ImagePyramid(FeatureNet):
+    """FeatureNet of arch.seg_flow with outputs at 16x16, 8x8 and 4x4, of @out_channels channels."""
+
+    def __init__(self, out_channels: tuple[int, int, int]):
+        super().__init__()
+        # The three resolutions have the same number of channels in FeatureNet
+        self.heads = nn.ModuleList(Head(self.out_channels, c) for c in out_channels)
+
+    def forward(self, x: torch.Tensor) -> list[torch.Tensor]:
+        h, skips = self.stem(x), []
+        for i, stage in enumerate(self.down):
+            h = stage(F.avg_pool2d(h, 2) if i else h)
+            skips.append(h)
+        maps = [skips.pop()]
+        for stage in self.rise:
+            maps.append(stage(torch.cat([up(maps[-1]), skips.pop()], 1)))
+        return [head(h) for head, h in zip(self.heads, maps[::-1])]
+
+def balanced(kl: torch.Tensor, gamma: float) -> torch.Tensor:
+    """Sum over the groups of the KL (N, G), with the warm-up weight @gamma and the balance of NVAE during the warm-up."""
+    if gamma < 1:
+        weight = kl.detach().abs().mean(0) + 0.01
+        kl = kl * weight / weight.mean()
+    return gamma * kl.mean(0).sum()
+
+class SegCNVAE(nn.Module):
+    """
+    CNVAE of the baseline (same decoder, latent groups and mask encoder) with
+    changes that can be switched on one by one.
+
+    @prior is the weight of the segmentation loss of the masks decoded from
+    the means of the conditional prior. This is the path used at test time,
+    which the ELBO never trains as a whole: its decoder only sees latents
+    drawn from the posterior, which knows the reference mask.
+
+    @posterior=False removes the mask encoder and the ELBO. The network is
+    then a deterministic one, trained on the test-time path only.
+
+    @encoder="small" is the image encoder of the baseline and "unet" the
+    multi-scale one of arch.seg_flow. @channels is the width of the decoder
+    at 128x128 (4 in the baseline).
+    """
+
+    def __init__(self, encoder: str="unet", channels: int=4, prior: float=1.0, posterior: bool=True, beta: float=3.0):
+        super().__init__()
+        assert encoder in ("small", "unet") and (posterior or prior > 0)
+        net = CNVAE(initial_channels=channels, num_groups_per_layer=GROUPS, spectral_norm=True)
+        self.prior, self.beta = prior, beta
+        self.decoder, self.coder = net.decoder, net.conditional_coder
+
+        image = net.get_image_encoder()
+        self.combiners = nn.ModuleList(cell for cell in image.tower if isinstance(cell, EncoderCombinerCell))
+        self.samplers = image.samplers
+        if encoder == "small":
+            self.stem, self.image = net.get_image_stem(), image
+        else:
+            self.stem, self.image = None, ImagePyramid(tuple(8 * channels * 2 ** i for i in range(3)))
+        self.mask_stem, self.mask = (net.get_mask_stem(), net.get_mask_encoder()) if posterior else (None, None)
+        if not posterior:
+            del self.decoder.top_combiner_cell, self.decoder.top_sampler
+
+    def encode_image(self, scans: torch.Tensor) -> list[torch.Tensor]:
+        """Features of the 7 latent groups, from the coarsest to the finest."""
+        x = 2 * scans - 1
+        if self.stem is not None:
+            top, xs, _ = self.image(self.stem(x))
+            return [top, *xs[::-1]]
+        h16, h8, h4 = self.image(x)
+        return [h4, *[h8] * GROUPS[1], *[h16] * GROUPS[0]]
+
+    def encode_mask(self, labels: torch.Tensor) -> list[torch.Tensor]:
+        onehot = F.one_hot(labels.long(), MASK_NUM_CLASSES).permute(0, 3, 1, 2).float()
+        top, ys, _ = self.mask(self.mask_stem(2 * onehot - 1))
+        return [top, *ys[::-1]]
+
+    def decode(self, xs: list[torch.Tensor], ys: list[torch.Tensor] | None=None, sample: bool=False) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor]:
+        """
+        Logits, KL of the posterior to the conditional prior and KL of the
+        conditional prior to the unconditional one, both (N, 7).
+
+        With @ys, the first len(ys[0]) elements of the batch receive a sample
+        of the posterior. The others receive the mean of the conditional
+        prior, or a sample of it with @sample. Both paths are in one batch,
+        so that the batch normalisation sees the same mixture everywhere.
+        """
+        n = 0 if ys is None else len(ys[0])
+        d, kls_q, kls_p, i = self.decoder, [], [], 0
+        split = lambda t: torch.chunk(t.float(), 2, dim=1)
+        combiners = None if ys is None else [c for c in self.mask.tower if isinstance(c, ExtendedEncoderCombinerCell)][::-1]
+        h = d.top_prior.unsqueeze(0).expand(len(xs[0]), -1, -1, -1)
+        for cell in d.tower:
+            if not isinstance(cell, DecoderCombinerCell):
+                h = cell(h)
+                continue
+            if i == 0:
+                mu, logsig = split(self.samplers[-1](xs[0]))
+                base = Normal(torch.zeros_like(mu), torch.zeros_like(mu))
+            else:
+                mu0, logsig0 = split(d.samplers[i - 1](h))
+                dmu, dlogsig = split(self.samplers[-1 - i](self.combiners[-i](xs[i], h)))
+                mu, logsig, base = mu0 + dmu, logsig0 + dlogsig, Normal(mu0, logsig0)
+            p = Normal(mu, logsig)
+            z = p.sample(deterministic=not sample)
+            if n:
+                if i == 0:
+                    dmu, dlogsig = split(d.top_sampler(d.top_combiner_cell(ys[0], xs[0][:n])))
+                else:
+                    dmu, dlogsig = split(self.mask.samplers[-1 - i](combiners[i - 1](ys[i], xs[i][:n], h[:n])))
+                q = Normal(mu[:n] + dmu, logsig[:n] + dlogsig)
+                kls_q.append(q.kl(Normal(mu[:n], logsig[:n])).sum((1, 2, 3)))
+                z = torch.cat([q.sample(), z[n:]])
+            kls_p.append(p.kl(base).sum((1, 2, 3)))
+            h = cell(h, z)
+            i += 1
+        logits = self.coder(d.postprocess(h))
+        return logits, torch.stack(kls_q, 1) if n else None, torch.stack(kls_p, 1)
+
+    def loss(self, scans: torch.Tensor, labels: torch.Tensor, gamma: float=1.0) -> torch.Tensor:
+        """
+        ELBO of the baseline divided by the number of pixels, plus @prior
+        times the segmentation loss (cross-entropy and Dice) of the test-time
+        path. @gamma is the warm-up weight of the KL terms.
+        """
+        xs = self.encode_image(scans)
+        if self.mask is None:
+            return self.prior * segmentation_loss(self.decode(xs)[0], labels)
+
+        n = len(scans)
+        if self.prior > 0:
+            xs = [torch.cat([x, x]) for x in xs]
+        logits, kl_q, kl_p = self.decode(xs, self.encode_mask(labels))
+        elbo = F.cross_entropy(logits[:n].float(), labels.long(), reduction="sum") / n + self.beta * balanced(kl_q, gamma) + balanced(kl_p[:n], gamma)
+        loss = elbo / PIXELS
+        return loss + self.prior * segmentation_loss(logits[n:], labels) if self.prior > 0 else loss
+
+    def probs(self, scans: torch.Tensor, steps: int=1, samples: int=1, generator: torch.Generator | None=None) -> torch.Tensor:
+        """Probabilities (N, 4, W, W) from the means of the conditional prior. The other arguments are those of SegFlow, without effect."""
+        return self.decode(self.encode_image(scans))[0].float().softmax(1)
+
+def build(hparams: dict) -> SegCNVAE:
+    """Model from the arguments saved in a checkpoint."""
+    return SegCNVAE(hparams["encoder"], hparams["channels"], hparams["prior"], not hparams["no_posterior"], hparams["beta"])
+
+def load(path: str, device: torch.device) -> tuple[SegCNVAE, dict]:
+    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+    model = build(checkpoint["hparams"])
+    model.load_state_dict(checkpoint["model"])
+    return model.to(device).eval(), checkpoint
