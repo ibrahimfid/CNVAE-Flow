@@ -3,6 +3,7 @@ import pytest
 import torch
 
 from arch.seg_flow.augment import augment, random_grid
+from arch.seg_flow.ensemble import FLIPS, mean_probs
 from arch.seg_flow.model import MaskCodec, SegFlow, SegUNet, segmentation_loss
 from arch.seg_flow.train import volume_dice
 
@@ -103,3 +104,14 @@ def test_losses_and_dice(batch):
     other[volume == 9] = other[volume == 9] * (other[volume == 9] != 1)
     d = volume_dice(other, labels, volume)
     assert d.shape == (2, 3) and (d[0] == 100).all() and d[1].tolist() == [0, 100, 100]
+
+def test_mean_of_models_and_flips(batch):
+    scans, models = batch[0], [SegUNet().eval(), SegUNet().eval()]
+    with torch.no_grad():
+        expected = (models[0].probs(scans) + models[1].probs(scans)) / 2
+    torch.testing.assert_close(mean_probs(models, scans), expected, atol=1e-5, rtol=1e-4)
+    # The mean over the four views moves with the scan, a single view does not
+    p = mean_probs(models, scans, FLIPS)
+    for axes in FLIPS:
+        torch.testing.assert_close(mean_probs(models, scans.flip(axes), FLIPS), p.flip(axes), atol=1e-5, rtol=1e-4)
+    assert not torch.allclose(mean_probs(models, scans.flip(-1)), expected.flip(-1), atol=1e-3)
