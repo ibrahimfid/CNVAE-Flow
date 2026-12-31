@@ -19,7 +19,9 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
 
     parser.add_argument("kind", type=str, choices=["codec", "flow", "diffusion", "unet"], help="Mask autoencoder, latent generator, or control U-Net.")
-    parser.add_argument("--fold", type=int, help="Fold of arch/patient_cv whose held-out patients are left out.", required=True)
+    data = parser.add_mutually_exclusive_group(required=True)
+    data.add_argument("--fold", type=int, help="Fold of arch/patient_cv whose held-out patients are left out.")
+    data.add_argument("--official", type=str, help="Directory of train.pt and val.pt from arch/mask_ae/encode.py: the slices of ACDCDataModule, for the models evaluated on the official test split.")
     parser.add_argument("--out", type=str, help="Output directory: model.pt and history.json.", required=True)
     parser.add_argument("--codec", type=str, help="model.pt of the autoencoder of the fold (flow and diffusion).")
     parser.add_argument("--steps", type=int, help="Number of optimiser steps.", default=12000)
@@ -66,6 +68,17 @@ def validate(model: torch.nn.Module, kind: str, val: dict[str, torch.Tensor]) ->
             labels["dice_20_steps"] = predict(model, val["scans"], steps=20)
     return {k: float(volume_dice(x, val["labels"], val["volume"]).mean()) for k, x in labels.items()}
 
+def load_data(flags: argparse.Namespace) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor], dict]:
+    """Training slices, slices of the logged Dice, and what is saved in the checkpoints to recognise them."""
+    if flags.official is None:
+        slices = load_slices()
+        fold = get_folds(slices)[flags.fold]
+        return *(select(slices, fold[part]) for part in ("train", "val")), {part: fold[part] for part in ("train", "val")}
+    # The file of the test split, in the same directory, is not read
+    parts = [torch.load(os.path.join(flags.official, f"{part}.pt"), map_location="cpu", weights_only=True) for part in ("train", "val")]
+    train, val = ({"scans": d["scans"].float(), "labels": d["masks"].argmax(1).to(torch.uint8), "volume": d["volumes"]} for d in parts)
+    return train, val, {"train": f"official, {len(train['scans'])} slices", "val": f"official, {len(val['scans'])} slices"}
+
 def main(flags: argparse.Namespace):
     if os.path.exists(os.path.join(flags.out, "model.pt")):
         raise FileExistsError(f"{flags.out} already holds a model.")
@@ -74,23 +87,21 @@ def main(flags: argparse.Namespace):
     torch.backends.cudnn.benchmark = True
     torch.manual_seed(flags.seed)
 
-    slices = load_slices()
-    fold = get_folds(slices)[flags.fold]
-    train, val = (select(slices, fold[part]) for part in ("train", "val"))
+    train, val, patients = load_data(flags)
     scans, labels = train["scans"].to(device), train["labels"].to(device)
 
     hparams = vars(flags).copy()
     model = build(hparams)
     if flags.kind in ("flow", "diffusion"):
         codec, saved = load(flags.codec, torch.device("cpu"))
-        assert saved["patients"] == {part: fold[part] for part in ("train", "val")}
+        assert saved["patients"] == patients
         hparams["noise"] = saved["hparams"]["noise"]
         model.codec.load_state_dict(codec.state_dict())
     model = model.to(device)
     params = [p for p in model.parameters() if p.requires_grad]
     average = copy.deepcopy(model).eval().requires_grad_(False)
     averaged = [p for p, q in zip(average.parameters(), model.parameters()) if q.requires_grad]
-    print(f"{flags.kind}, fold {flags.fold}: {sum(p.numel() for p in params):,} trained parameters, {len(scans)} slices")
+    print(f"{flags.kind}, {'official split' if flags.fold is None else f'fold {flags.fold}'}: {sum(p.numel() for p in params):,} trained parameters, {len(scans)} slices")
 
     optimiser = torch.optim.AdamW(params, lr=flags.lr, weight_decay=0.01)
     schedule = torch.optim.lr_scheduler.OneCycleLR(optimiser, flags.lr, total_steps=flags.steps, pct_start=min(0.3, WARMUP / flags.steps))
@@ -127,7 +138,7 @@ def main(flags: argparse.Namespace):
     if flags.kind == "codec":
         average.fit_stats(torch.cat([labels, *(augment(scans, labels)[1] for _ in range(4))]))
     # No choice of a checkpoint: the average at the last step is the model
-    torch.save({"model": average.state_dict(), "hparams": hparams, "patients": {part: fold[part] for part in ("train", "val")}}, os.path.join(flags.out, "model.tmp"))
+    torch.save({"model": average.state_dict(), "hparams": hparams, "patients": patients}, os.path.join(flags.out, "model.tmp"))
     os.replace(os.path.join(flags.out, "model.tmp"), os.path.join(flags.out, "model.pt"))
     with open(os.path.join(flags.out, "history.json"), "w") as f:
         json.dump({"flags": hparams, "history": history}, f, indent=1)
