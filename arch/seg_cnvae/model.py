@@ -14,10 +14,10 @@ PIXELS = CARDIAC_WIDTH ** 2
 GROUPS = [4, 2, 1]
 
 class ImagePyramid(FeatureNet):
-    """FeatureNet of arch.seg_flow with outputs at 16x16, 8x8 and 4x4, of @out_channels channels."""
+    """FeatureNet of arch.seg_flow, @narrow times thinner, with outputs of @out_channels channels at 16x16, 8x8 and 4x4."""
 
-    def __init__(self, out_channels: tuple[int, int, int]):
-        super().__init__()
+    def __init__(self, out_channels: tuple[int, int, int], narrow: int=1):
+        super().__init__(tuple(c // narrow for c in (32, 64, 128, 256, 256, 256)))
         # The three resolutions have the same number of channels in FeatureNet
         self.heads = nn.ModuleList(Head(self.out_channels, c) for c in out_channels)
 
@@ -51,14 +51,15 @@ class SegCNVAE(nn.Module):
     @posterior=False removes the mask encoder and the ELBO. The network is
     then a deterministic one, trained on the test-time path only.
 
-    @encoder="small" is the image encoder of the baseline and "unet" the
-    multi-scale one of arch.seg_flow. @channels is the width of the decoder
-    at 128x128 (4 in the baseline).
+    @encoder="small" is the image encoder of the baseline, "unet" the
+    multi-scale one of arch.seg_flow and "light" the same with half of the
+    channels. @channels is the width of the decoder at 128x128 (4 in the
+    baseline).
     """
 
     def __init__(self, encoder: str="unet", channels: int=4, prior: float=1.0, posterior: bool=True, beta: float=3.0):
         super().__init__()
-        assert encoder in ("small", "unet") and (posterior or prior > 0)
+        assert encoder in ("small", "light", "unet") and (posterior or prior > 0)
         net = CNVAE(initial_channels=channels, num_groups_per_layer=GROUPS, spectral_norm=True)
         self.prior, self.beta = prior, beta
         self.decoder, self.coder = net.decoder, net.conditional_coder
@@ -69,7 +70,7 @@ class SegCNVAE(nn.Module):
         if encoder == "small":
             self.stem, self.image = net.get_image_stem(), image
         else:
-            self.stem, self.image = None, ImagePyramid(tuple(8 * channels * 2 ** i for i in range(3)))
+            self.stem, self.image = None, ImagePyramid(tuple(8 * channels * 2 ** i for i in range(3)), narrow=2 if encoder == "light" else 1)
         self.mask_stem, self.mask = (net.get_mask_stem(), net.get_mask_encoder()) if posterior else (None, None)
         if not posterior:
             del self.decoder.top_combiner_cell, self.decoder.top_sampler

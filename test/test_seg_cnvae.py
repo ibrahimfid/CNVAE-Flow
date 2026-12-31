@@ -55,7 +55,7 @@ def test_both_paths_in_one_batch(batch):
     assert kl_q.shape == (3, 7) and kl_p.shape == (6, 7) and (kl_q >= 0).all()
 
 @pytest.mark.parametrize("posterior", [True, False])
-@pytest.mark.parametrize("encoder", ["small", "unet"])
+@pytest.mark.parametrize("encoder", ["small", "light", "unet"])
 def test_every_part_is_trained(batch, encoder, posterior):
     model = SegCNVAE(encoder=encoder, posterior=posterior).train()
     model.loss(*batch, gamma=0.5).backward()

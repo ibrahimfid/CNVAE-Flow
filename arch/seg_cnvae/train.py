@@ -22,7 +22,7 @@ def parse_args() -> argparse.Namespace:
     data.add_argument("--fold", type=int, help="Fold of arch/patient_cv whose held-out patients are left out.")
     data.add_argument("--official", type=str, help="Directory of train.pt and val.pt from arch/mask_ae/encode.py: the slices of ACDCDataModule.")
     parser.add_argument("--out", type=str, help="Output directory: model.pt and history.json.", required=True)
-    parser.add_argument("--encoder", type=str, choices=["unet", "small"], help="Image encoder: multi-scale, or that of the baseline.", default="unet")
+    parser.add_argument("--encoder", type=str, choices=["unet", "light", "small"], help="Image encoder: multi-scale, the same with half of the channels, or that of the baseline.", default="unet")
     parser.add_argument("--channels", type=int, help="Channels of the decoder at 128x128. The baseline has 4.", default=4)
     parser.add_argument("--prior", type=float, help="Weight of the segmentation loss of the masks decoded from the prior means.", default=1.0)
     parser.add_argument("--no_posterior", action="store_true", help="No mask encoder and no ELBO: the test-time path alone.")
