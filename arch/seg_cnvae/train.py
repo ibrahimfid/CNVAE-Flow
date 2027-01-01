@@ -15,8 +15,6 @@ from utils.utils import setup_device
 
 # That of arch.seg_flow for half as many steps of twice as many slices
 EMA = 0.998
-# Share of the steps with a growing weight of the KL terms
-KL_WARMUP = 0.2
 # Share of the steps with a growing weight of the loss of the prior means, after --prior_start
 PRIOR_WARMUP = 0.1
 
@@ -36,6 +34,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--init", type=str, help="Checkpoint of arch/cnvae on the same patients. Its image side is trained further, the rest is frozen. Needs --encoder small and --steer.")
     parser.add_argument("--no_posterior", action="store_true", help="No mask encoder and no ELBO: the test-time path alone.")
     parser.add_argument("--beta", type=float, help="Weight of the KL of the posterior to the conditional prior.", default=3.0)
+    parser.add_argument("--kl_warmup", type=float, help="Share of the steps with a growing weight of the KL terms. With 0, they have their full weight from the first step.", default=0.2)
     parser.add_argument("--flip_only", action="store_true", help="Horizontal flips only, the augmentation of the baseline.")
     parser.add_argument("--steps", type=int, help="Number of optimiser steps.", default=6000)
     parser.add_argument("--batch_size", type=int, help="Slices per step.", default=64)
@@ -94,7 +93,7 @@ def main(flags: argparse.Namespace):
             x, y = augment(x, y)
 
         with torch.autocast(device.type, dtype=torch.bfloat16):
-            losses = model.losses(x, y, gamma=min(1.0, step / (KL_WARMUP * flags.steps)))
+            losses = model.losses(x, y, gamma=min(1.0, step / max(1.0, flags.kl_warmup * flags.steps)))
         optimiser.zero_grad(set_to_none=True)
         weight = 1.0 if flags.prior_start == 0 else min(1.0, max(0.0, (step / flags.steps - flags.prior_start) / PRIOR_WARMUP))
         running += model.backward(*losses, weight)
