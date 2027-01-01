@@ -16,6 +16,8 @@ from utils.utils import setup_device
 EMA = 0.998
 # Share of the steps with a growing weight of the KL terms
 KL_WARMUP = 0.2
+# Share of the steps with a growing weight of the loss of the prior means, after --prior_start
+PRIOR_WARMUP = 0.1
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
@@ -27,6 +29,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--encoder", type=str, choices=["unet", "light", "small"], help="Image encoder: multi-scale, the same with half of the channels, or that of the baseline.", default="unet")
     parser.add_argument("--channels", type=int, help="Channels of the decoder at 128x128. The baseline has 4.", default=4)
     parser.add_argument("--prior", type=float, help="Weight of the segmentation loss of the masks decoded from the prior means.", default=1.0)
+    parser.add_argument("--prior_start", type=float, help="Share of the steps before the loss of the prior means. With 0, it has its full weight from the first step.", default=0.0)
     parser.add_argument("--steer", action="store_true", help="The loss of the prior means trains the image side only, not the decoder.")
     parser.add_argument("--no_posterior", action="store_true", help="No mask encoder and no ELBO: the test-time path alone.")
     parser.add_argument("--beta", type=float, help="Weight of the KL of the posterior to the conditional prior.", default=3.0)
@@ -72,7 +75,7 @@ def main(flags: argparse.Namespace):
 
     optimiser = torch.optim.AdamW(params, lr=flags.lr, weight_decay=0.01, fused=device.type == "cuda")
     schedule = torch.optim.lr_scheduler.OneCycleLR(optimiser, flags.lr, total_steps=flags.steps, pct_start=min(0.3, WARMUP / flags.steps))
-    history, running, start = [], 0.0, time.time()
+    history, running, start = [], torch.zeros(2, device=device), time.time()
     every = max(1, flags.steps // 10)
 
     for step in range(1, flags.steps + 1):
@@ -87,18 +90,18 @@ def main(flags: argparse.Namespace):
         with torch.autocast(device.type, dtype=torch.bfloat16):
             losses = model.losses(x, y, gamma=min(1.0, step / (KL_WARMUP * flags.steps)))
         optimiser.zero_grad(set_to_none=True)
-        loss = model.backward(*losses)
+        weight = 1.0 if flags.prior_start == 0 else min(1.0, max(0.0, (step / flags.steps - flags.prior_start) / PRIOR_WARMUP))
+        running += model.backward(*losses, weight)
         torch.nn.utils.clip_grad_norm_(params, 1.0)
         optimiser.step()
         schedule.step()
         update_average(average, model, min(EMA, step / (step + 10)))
-        running += loss
 
         if step % every == 0:
-            mean = running.item() / every
-            assert np.isfinite(mean), f"loss {mean} at step {step}"
-            history.append({"step": step, "loss": mean, **validate(average, "unet", val), "seconds": round(time.time() - start, 1)})
-            running = 0.0
+            elbo, path = (running / every).tolist()
+            assert np.isfinite(elbo + path), f"losses {elbo} and {path} at step {step}"
+            history.append({"step": step, "elbo": elbo, "prior": path, **validate(average, "unet", val), "seconds": round(time.time() - start, 1)})
+            running.zero_()
             print(json.dumps(history[-1]), flush=True)
 
     # No choice of a checkpoint: the average at the last step is the model

@@ -53,6 +53,9 @@ class SegCNVAE(nn.Module):
     encoder and its projections). The decoder is then trained by the ELBO
     alone, on latents of real masks, and the image learns to drive it.
     Otherwise the decoder can learn a second code for the test-time path.
+    The decoder must have learned the masks first: driven from the first
+    step, the latents of the image leave the range of Normal and no longer
+    learn.
 
     @posterior=False removes the mask encoder and the ELBO. The network is
     then a deterministic one, trained on the test-time path only.
@@ -174,16 +177,17 @@ class SegCNVAE(nn.Module):
         elbo = F.cross_entropy(logits[:n].float(), labels.long(), reduction="sum") / n + self.beta * balanced(kl_q, gamma) + balanced(kl_p[:n], gamma)
         return elbo / PIXELS, self.prior * segmentation_loss(logits[n:], labels) if self.prior > 0 else None
 
-    def backward(self, elbo: torch.Tensor | None, path: torch.Tensor | None) -> torch.Tensor:
-        """Accumulates the gradients of the two losses and returns their sum."""
+    def backward(self, elbo: torch.Tensor | None, path: torch.Tensor | None, weight: float=1.0) -> torch.Tensor:
+        """Accumulates the gradients of the two losses, @weight times for @path. Returns both losses, 0 for None."""
         if self.steer:
-            side = [*self.image_side(), self.image_norm]
-            path.backward(inputs=list(dict.fromkeys(p for m in side for p in m.parameters())), retain_graph=True)
+            if weight > 0:
+                side = [*self.image_side(), self.image_norm]
+                (weight * path).backward(inputs=list(dict.fromkeys(p for m in side for p in m.parameters())), retain_graph=True)
             elbo.backward()
-            return (elbo + path).detach()
-        loss = sum(x for x in (elbo, path) if x is not None)
-        loss.backward()
-        return loss.detach()
+        else:
+            sum(x for x in (elbo, None if path is None else weight * path) if x is not None).backward()
+        zero = torch.zeros((), device=self.decoder.top_prior.device)
+        return torch.stack([zero if x is None else x.detach() for x in (elbo, path)])
 
     def probs(self, scans: torch.Tensor, steps: int=1, samples: int=1, generator: torch.Generator | None=None) -> torch.Tensor:
         """Probabilities (N, 4, W, W) from the means of the conditional prior. The other arguments are those of SegFlow, without effect."""

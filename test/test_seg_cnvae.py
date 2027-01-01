@@ -132,6 +132,20 @@ def test_average_follows_the_model(batch):
     for a, b in zip(average.state_dict().values(), model.state_dict().values()):
         torch.testing.assert_close(a, b)
 
+@pytest.mark.parametrize("steer", [False, True])
+def test_weight_zero_trains_with_the_elbo_alone(batch, steer):
+    model = SegCNVAE(encoder="small", steer=steer).eval()
+    flat = []
+    for backward in (lambda e, p: model.backward(e, p, 0.0), lambda e, p: e.backward()):
+        model.zero_grad()
+        torch.manual_seed(5)
+        losses = model.losses(*batch)
+        values = backward(*losses)
+        if values is not None:
+            torch.testing.assert_close(values, torch.stack(losses).detach())
+        flat.append(torch.cat([p.grad.flatten() for p in model.parameters() if p.grad is not None]))
+    assert (flat[0] - flat[1]).norm() < 1e-5 * flat[1].norm()
+
 def test_build_reads_the_saved_arguments():
     model = build({"encoder": "unet", "channels": 8, "prior": 1.0, "no_posterior": False, "beta": 3.0})
     clone = build({"encoder": "unet", "channels": 8, "prior": 1.0, "no_posterior": False, "beta": 3.0})
