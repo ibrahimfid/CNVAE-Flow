@@ -35,6 +35,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--no_posterior", action="store_true", help="No mask encoder and no ELBO: the test-time path alone.")
     parser.add_argument("--beta", type=float, help="Weight of the KL of the posterior to the conditional prior.", default=3.0)
     parser.add_argument("--kl_warmup", type=float, help="Share of the steps with a growing weight of the KL terms. With 0, they have their full weight from the first step.", default=0.2)
+    parser.add_argument("--gain", type=float, help="First value of the learned gain of the layers that give the latents. Without it, no gain, as in the baseline.")
     parser.add_argument("--flip_only", action="store_true", help="Horizontal flips only, the augmentation of the baseline.")
     parser.add_argument("--steps", type=int, help="Number of optimiser steps.", default=6000)
     parser.add_argument("--batch_size", type=int, help="Slices per step.", default=64)

@@ -194,3 +194,31 @@ def test_build_reads_the_saved_arguments():
     clone = build({"encoder": "unet", "channels": 8, "prior": 1.0, "no_posterior": False, "beta": 3.0})
     clone.load_state_dict(model.state_dict())
     assert model.coder[1].in_channels == 8
+
+def test_gain(batch):
+    """A gain of 1 changes nothing; with a small one the KL starts near 0, it explodes without, and every gain is trained."""
+    scans, labels = batch
+    plain, _ = pair(prior=0.0)
+    one, _ = pair(prior=0.0, gain=1.0)
+    with torch.no_grad():
+        torch.testing.assert_close(one.probs(scans), plain.probs(scans))
+
+    small, _ = pair(prior=0.0, gain=0.01)
+    kl = []
+    for model in (small, plain):
+        model.train()
+        torch.manual_seed(2)
+        model.write_weights()
+        kl.append([k.sum(1).mean().item() for k in model.decode(model.encode_image(scans), model.encode_mask(labels))[1:]])
+    assert max(kl[0]) < 100 < 1000 < min(kl[1])
+
+    small.losses(scans, labels)[0].backward()
+    # As in the baseline, the sampler of the mask encoder at 4x4 is not used: the decoder has its own
+    gains = {n: p for n, p in small.named_parameters() if n.endswith(".gain")}
+    assert len(gains) == 7 + 6 + 7 + 1
+    assert [n for n, p in gains.items() if p.grad is None or p.grad == 0] == ["mask.samplers.6.gain"]
+
+def test_build_reads_the_gain():
+    model = build({"encoder": "small", "channels": 4, "prior": 0.0, "no_posterior": False, "beta": 3.0, "gain": 0.01})
+    assert model.decoder.top_sampler.gain.item() == pytest.approx(0.01)
+    assert not any(n.endswith(".gain") for n, _ in build({"encoder": "small", "channels": 4, "prior": 0.0, "no_posterior": False, "beta": 3.0}).named_parameters())
