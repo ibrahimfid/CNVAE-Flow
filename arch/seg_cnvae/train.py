@@ -27,6 +27,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--encoder", type=str, choices=["unet", "light", "small"], help="Image encoder: multi-scale, the same with half of the channels, or that of the baseline.", default="unet")
     parser.add_argument("--channels", type=int, help="Channels of the decoder at 128x128. The baseline has 4.", default=4)
     parser.add_argument("--prior", type=float, help="Weight of the segmentation loss of the masks decoded from the prior means.", default=1.0)
+    parser.add_argument("--steer", action="store_true", help="The loss of the prior means trains the image side only, not the decoder.")
     parser.add_argument("--no_posterior", action="store_true", help="No mask encoder and no ELBO: the test-time path alone.")
     parser.add_argument("--beta", type=float, help="Weight of the KL of the posterior to the conditional prior.", default=3.0)
     parser.add_argument("--flip_only", action="store_true", help="Horizontal flips only, the augmentation of the baseline.")
@@ -84,14 +85,14 @@ def main(flags: argparse.Namespace):
             x, y = augment(x, y)
 
         with torch.autocast(device.type, dtype=torch.bfloat16):
-            loss = model.loss(x, y, gamma=min(1.0, step / (KL_WARMUP * flags.steps)))
+            losses = model.losses(x, y, gamma=min(1.0, step / (KL_WARMUP * flags.steps)))
         optimiser.zero_grad(set_to_none=True)
-        loss.backward()
+        loss = model.backward(*losses)
         torch.nn.utils.clip_grad_norm_(params, 1.0)
         optimiser.step()
         schedule.step()
         update_average(average, model, min(EMA, step / (step + 10)))
-        running += loss.detach()
+        running += loss
 
         if step % every == 0:
             mean = running.item() / every

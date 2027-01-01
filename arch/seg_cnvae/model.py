@@ -49,6 +49,11 @@ class SegCNVAE(nn.Module):
     which the ELBO never trains as a whole: its decoder only sees latents
     drawn from the posterior, which knows the reference mask.
 
+    @steer=True gives the gradient of this loss to the image side only (image
+    encoder and its projections). The decoder is then trained by the ELBO
+    alone, on latents of real masks, and the image learns to drive it.
+    Otherwise the decoder can learn a second code for the test-time path.
+
     @posterior=False removes the mask encoder and the ELBO. The network is
     then a deterministic one, trained on the test-time path only.
 
@@ -58,11 +63,11 @@ class SegCNVAE(nn.Module):
     baseline).
     """
 
-    def __init__(self, encoder: str="unet", channels: int=4, prior: float=1.0, posterior: bool=True, beta: float=3.0):
+    def __init__(self, encoder: str="unet", channels: int=4, prior: float=1.0, posterior: bool=True, beta: float=3.0, steer: bool=False):
         super().__init__()
-        assert encoder in ("small", "light", "unet") and (posterior or prior > 0)
+        assert encoder in ("small", "light", "unet") and (posterior or prior > 0) and not (steer and not (posterior and prior > 0))
         net = CNVAE(initial_channels=channels, num_groups_per_layer=GROUPS, spectral_norm=True)
-        self.prior, self.beta = prior, beta
+        self.prior, self.beta, self.steer = prior, beta, steer
         self.decoder, self.coder = net.decoder, net.conditional_coder
 
         image = net.get_image_encoder()
@@ -76,11 +81,23 @@ class SegCNVAE(nn.Module):
         if not posterior:
             del self.decoder.top_combiner_cell, self.decoder.top_sampler
 
-        self.norm = JointSpectralNorm([m for m in self.modules() if hasattr(m, "parametrizations")])
+        # The weights of one JointSpectralNorm share parameters, so the image side has its own with @steer
+        side = {m for part in self.image_side() for m in part.modules()} if steer else set()
+        convs = [m for m in self.modules() if hasattr(m, "parametrizations")]
+        self.norm = JointSpectralNorm([m for m in convs if m not in side])
+        self.image_norm = JointSpectralNorm([m for m in convs if m in side]) if steer else None
         for m in self.modules():
             if isinstance(m, nn.BatchNorm2d):
                 # A counter on the GPU, without use when the momentum is fixed
                 m.num_batches_tracked = None
+
+    def image_side(self) -> list[nn.Module]:
+        return [m for m in (self.stem, self.image, self.combiners, self.samplers) if m is not None]
+
+    def write_weights(self):
+        self.norm.write()
+        if self.image_norm is not None:
+            self.image_norm.write()
 
     def encode_image(self, scans: torch.Tensor) -> list[torch.Tensor]:
         """Features of the 7 latent groups, from the coarsest to the finest."""
@@ -138,33 +155,44 @@ class SegCNVAE(nn.Module):
         logits = self.coder(d.postprocess(h))
         return logits, torch.stack(kls_q, 1) if n else None, torch.stack(kls_p, 1)
 
-    def loss(self, scans: torch.Tensor, labels: torch.Tensor, gamma: float=1.0) -> torch.Tensor:
+    def losses(self, scans: torch.Tensor, labels: torch.Tensor, gamma: float=1.0) -> tuple[torch.Tensor | None, torch.Tensor | None]:
         """
-        ELBO of the baseline divided by the number of pixels, plus @prior
-        times the segmentation loss (cross-entropy and Dice) of the test-time
-        path. @gamma is the warm-up weight of the KL terms.
+        ELBO of the baseline divided by the number of pixels, and @prior times
+        the segmentation loss (cross-entropy and Dice) of the test-time path.
+        None for a loss that is not used. @gamma is the warm-up weight of the
+        KL terms.
         """
-        self.norm.write()
+        self.write_weights()
         xs = self.encode_image(scans)
         if self.mask is None:
-            return self.prior * segmentation_loss(self.decode(xs)[0], labels)
+            return None, self.prior * segmentation_loss(self.decode(xs)[0], labels)
 
         n = len(scans)
         if self.prior > 0:
             xs = [torch.cat([x, x]) for x in xs]
         logits, kl_q, kl_p = self.decode(xs, self.encode_mask(labels))
         elbo = F.cross_entropy(logits[:n].float(), labels.long(), reduction="sum") / n + self.beta * balanced(kl_q, gamma) + balanced(kl_p[:n], gamma)
-        loss = elbo / PIXELS
-        return loss + self.prior * segmentation_loss(logits[n:], labels) if self.prior > 0 else loss
+        return elbo / PIXELS, self.prior * segmentation_loss(logits[n:], labels) if self.prior > 0 else None
+
+    def backward(self, elbo: torch.Tensor | None, path: torch.Tensor | None) -> torch.Tensor:
+        """Accumulates the gradients of the two losses and returns their sum."""
+        if self.steer:
+            side = [*self.image_side(), self.image_norm]
+            path.backward(inputs=list(dict.fromkeys(p for m in side for p in m.parameters())), retain_graph=True)
+            elbo.backward()
+            return (elbo + path).detach()
+        loss = sum(x for x in (elbo, path) if x is not None)
+        loss.backward()
+        return loss.detach()
 
     def probs(self, scans: torch.Tensor, steps: int=1, samples: int=1, generator: torch.Generator | None=None) -> torch.Tensor:
         """Probabilities (N, 4, W, W) from the means of the conditional prior. The other arguments are those of SegFlow, without effect."""
-        self.norm.write()
+        self.write_weights()
         return self.decode(self.encode_image(scans))[0].float().softmax(1)
 
 def build(hparams: dict) -> SegCNVAE:
     """Model from the arguments saved in a checkpoint."""
-    return SegCNVAE(hparams["encoder"], hparams["channels"], hparams["prior"], not hparams["no_posterior"], hparams["beta"])
+    return SegCNVAE(hparams["encoder"], hparams["channels"], hparams["prior"], not hparams["no_posterior"], hparams["beta"], hparams.get("steer", False))
 
 def load(path: str, device: torch.device) -> tuple[SegCNVAE, dict]:
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
