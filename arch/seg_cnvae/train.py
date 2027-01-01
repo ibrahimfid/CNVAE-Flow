@@ -8,10 +8,12 @@ import torch
 
 from arch.seg_cnvae.model import build
 from arch.seg_flow.augment import augment
-from arch.seg_flow.train import EMA, WARMUP, load_data, validate
+from arch.seg_flow.train import WARMUP, load_data, validate
 from utils.const import SEED
 from utils.utils import setup_device
 
+# That of arch.seg_flow for half as many steps of twice as many slices
+EMA = 0.998
 # Share of the steps with a growing weight of the KL terms
 KL_WARMUP = 0.2
 
@@ -28,9 +30,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--no_posterior", action="store_true", help="No mask encoder and no ELBO: the test-time path alone.")
     parser.add_argument("--beta", type=float, help="Weight of the KL of the posterior to the conditional prior.", default=3.0)
     parser.add_argument("--flip_only", action="store_true", help="Horizontal flips only, the augmentation of the baseline.")
-    parser.add_argument("--steps", type=int, help="Number of optimiser steps.", default=12000)
-    parser.add_argument("--batch_size", type=int, help="Slices per step.", default=32)
-    parser.add_argument("--lr", type=float, help="Highest learning rate of AdamW.", default=5e-4)
+    parser.add_argument("--steps", type=int, help="Number of optimiser steps.", default=6000)
+    parser.add_argument("--batch_size", type=int, help="Slices per step.", default=64)
+    parser.add_argument("--lr", type=float, help="Highest learning rate of AdamW.", default=1e-3)
     parser.add_argument("--seed", type=int, help="Seed of the weights, batches and augmentation. This does not affect the folds.", default=SEED)
 
     return parser.parse_args()
@@ -39,15 +41,16 @@ def parse_args() -> argparse.Namespace:
 def update_average(average: torch.nn.Module, model: torch.nn.Module, decay: float):
     """
     Moving average of the parameters and of the statistics of the batch
-    normalisation. The other buffers (singular vectors of the spectral
-    normalisation, counters) are copied.
+    normalisation. The singular vectors of the spectral normalisation are
+    copied.
     """
     torch._foreach_lerp_(list(average.parameters()), list(model.parameters()), 1 - decay)
+    moving, copied = ([], []), ([], [])
     for (name, a), b in zip(average.named_buffers(), model.buffers()):
-        if name.endswith(("running_mean", "running_var")):
-            a.lerp_(b, 1 - decay)
-        else:
-            a.copy_(b)
+        for x, y in zip(moving if name.endswith(("running_mean", "running_var")) else copied, (a, b)):
+            x.append(y)
+    torch._foreach_lerp_(*moving, 1 - decay)
+    torch._foreach_copy_(*copied)
 
 def main(flags: argparse.Namespace):
     if os.path.exists(os.path.join(flags.out, "model.pt")):
@@ -66,7 +69,7 @@ def main(flags: argparse.Namespace):
     average = copy.deepcopy(model).eval().requires_grad_(False)
     print(f"CNVAE, {'official split' if flags.fold is None else f'fold {flags.fold}'}: {sum(p.numel() for p in params):,} parameters, {len(scans)} slices")
 
-    optimiser = torch.optim.AdamW(params, lr=flags.lr, weight_decay=0.01)
+    optimiser = torch.optim.AdamW(params, lr=flags.lr, weight_decay=0.01, fused=device.type == "cuda")
     schedule = torch.optim.lr_scheduler.OneCycleLR(optimiser, flags.lr, total_steps=flags.steps, pct_start=min(0.3, WARMUP / flags.steps))
     history, running, start = [], 0.0, time.time()
     every = max(1, flags.steps // 10)

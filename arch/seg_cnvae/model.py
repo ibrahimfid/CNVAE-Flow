@@ -6,6 +6,7 @@ from arch.cnvae.cnvae import CNVAE
 from arch.cnvae.decoder import DecoderCombinerCell
 from arch.nvae.distribution import Normal
 from arch.nvae.encoder import EncoderCombinerCell, ExtendedEncoderCombinerCell
+from arch.seg_cnvae.spectral import JointSpectralNorm
 from arch.seg_flow.model import FeatureNet, Head, segmentation_loss, up
 from utils.const import CARDIAC_WIDTH, MASK_NUM_CLASSES
 
@@ -75,6 +76,12 @@ class SegCNVAE(nn.Module):
         if not posterior:
             del self.decoder.top_combiner_cell, self.decoder.top_sampler
 
+        self.norm = JointSpectralNorm([m for m in self.modules() if hasattr(m, "parametrizations")])
+        for m in self.modules():
+            if isinstance(m, nn.BatchNorm2d):
+                # A counter on the GPU, without use when the momentum is fixed
+                m.num_batches_tracked = None
+
     def encode_image(self, scans: torch.Tensor) -> list[torch.Tensor]:
         """Features of the 7 latent groups, from the coarsest to the finest."""
         x = 2 * scans - 1
@@ -137,6 +144,7 @@ class SegCNVAE(nn.Module):
         times the segmentation loss (cross-entropy and Dice) of the test-time
         path. @gamma is the warm-up weight of the KL terms.
         """
+        self.norm.write()
         xs = self.encode_image(scans)
         if self.mask is None:
             return self.prior * segmentation_loss(self.decode(xs)[0], labels)
@@ -151,6 +159,7 @@ class SegCNVAE(nn.Module):
 
     def probs(self, scans: torch.Tensor, steps: int=1, samples: int=1, generator: torch.Generator | None=None) -> torch.Tensor:
         """Probabilities (N, 4, W, W) from the means of the conditional prior. The other arguments are those of SegFlow, without effect."""
+        self.norm.write()
         return self.decode(self.encode_image(scans))[0].float().softmax(1)
 
 def build(hparams: dict) -> SegCNVAE:
