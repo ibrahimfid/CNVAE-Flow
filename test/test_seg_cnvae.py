@@ -146,6 +146,49 @@ def test_weight_zero_trains_with_the_elbo_alone(batch, steer):
         flat.append(torch.cat([p.grad.flatten() for p in model.parameters() if p.grad is not None]))
     assert (flat[0] - flat[1]).norm() < 1e-5 * flat[1].norm()
 
+def test_mixed_groups(batch):
+    """With every group from the posterior or none, the mixed path is one of the two pure paths."""
+    scans, labels = batch
+    model = SegCNVAE(mixed=True).eval()
+    with torch.no_grad():
+        model.write_weights()
+        xs, ys = model.encode_image(scans), model.encode_mask(labels)
+        for value, pure in ((True, ys), (False, None)):
+            use = torch.full((3, 7), value)
+            torch.manual_seed(4)
+            a = model.decode(xs, ys, use=use)[0]
+            torch.manual_seed(4)
+            torch.testing.assert_close(a, model.decode(xs, pure)[0], atol=1e-4, rtol=1e-4)
+        use[1, 2] = True
+        torch.manual_seed(4)
+        b = model.decode(xs, ys, use=use)[0]
+        assert torch.equal(a[0], b[0]) and not torch.equal(a[1], b[1])
+    model.train()
+    values = model.backward(*model.losses(*batch))
+    assert values.isfinite().all() and all(p.grad is None or p.grad.isfinite().all() for p in model.parameters())
+
+def test_training_from_the_baseline(batch):
+    """The start is the baseline. Training changes the image side, and nothing in the rest."""
+    _, baseline = pair()
+    hparams = {"encoder": "small", "channels": 4, "prior": 1.0, "no_posterior": False, "beta": 3.0, "steer": True}
+    with torch.no_grad():
+        expected = baseline.inference(batch[0]).softmax(1)
+        # The weights are taken from the baseline, which cannot be used afterwards
+        model = build(hparams, baseline).eval()
+        torch.testing.assert_close(model.probs(batch[0]), expected)
+    model.train()
+    model.freeze_mask_side()
+    before = copy.deepcopy(model.state_dict())
+    side = {id(p) for m in (*model.image_side(), model.image_norm) for p in m.parameters()}
+    params = [p for p in model.parameters() if p.requires_grad]
+    assert {id(p) for p in params} == side
+    optimiser = torch.optim.SGD(params, lr=1e-3)
+    model.backward(*model.losses(*batch))
+    optimiser.step()
+    after = model.state_dict()
+    changed = {n.split(".")[0] for n in before if not torch.equal(before[n], after[n])}
+    assert {"image", "image_norm"} <= changed <= {"stem", "image", "combiners", "samplers", "image_norm"}
+
 def test_build_reads_the_saved_arguments():
     model = build({"encoder": "unet", "channels": 8, "prior": 1.0, "no_posterior": False, "beta": 3.0})
     clone = build({"encoder": "unet", "channels": 8, "prior": 1.0, "no_posterior": False, "beta": 3.0})

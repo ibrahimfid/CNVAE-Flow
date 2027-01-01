@@ -6,6 +6,7 @@ import time
 import numpy as np
 import torch
 
+from arch.cnvae.cnvae import CNVAE
 from arch.seg_cnvae.model import build
 from arch.seg_flow.augment import augment
 from arch.seg_flow.train import WARMUP, load_data, validate
@@ -31,6 +32,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--prior", type=float, help="Weight of the segmentation loss of the masks decoded from the prior means.", default=1.0)
     parser.add_argument("--prior_start", type=float, help="Share of the steps before the loss of the prior means. With 0, it has its full weight from the first step.", default=0.0)
     parser.add_argument("--steer", action="store_true", help="The loss of the prior means trains the image side only, not the decoder.")
+    parser.add_argument("--mixed", action="store_true", help="Half of the slices of the test-time path mix groups of the posterior and of the prior.")
+    parser.add_argument("--init", type=str, help="Checkpoint of arch/cnvae on the same patients. Its image side is trained further, the rest is frozen. Needs --encoder small and --steer.")
     parser.add_argument("--no_posterior", action="store_true", help="No mask encoder and no ELBO: the test-time path alone.")
     parser.add_argument("--beta", type=float, help="Weight of the KL of the posterior to the conditional prior.", default=3.0)
     parser.add_argument("--flip_only", action="store_true", help="Horizontal flips only, the augmentation of the baseline.")
@@ -68,8 +71,11 @@ def main(flags: argparse.Namespace):
     scans, labels = train["scans"].to(device), train["labels"].to(device)
 
     hparams = vars(flags).copy()
-    model = build(hparams).to(device).train()
-    params = list(model.parameters())
+    model = build(hparams, CNVAE.load_from_checkpoint(flags.init, map_location="cpu") if flags.init else None).to(device).train()
+    if flags.init:
+        assert flags.encoder == "small" and flags.steer
+        model.freeze_mask_side()
+    params = [p for p in model.parameters() if p.requires_grad]
     average = copy.deepcopy(model).eval().requires_grad_(False)
     print(f"CNVAE, {'official split' if flags.fold is None else f'fold {flags.fold}'}: {sum(p.numel() for p in params):,} parameters, {len(scans)} slices")
 

@@ -57,6 +57,14 @@ class SegCNVAE(nn.Module):
     step, the latents of the image leave the range of Normal and no longer
     learn.
 
+    @mixed=True replaces half of the slices of the test-time path: each of
+    their latent groups comes from the posterior or from the prior, at
+    random. The latents of the mask and of the image must then work together
+    in the decoder, which excludes two separate codes, and the prior is also
+    trained after groups of its own.
+
+    @net is a trained CNVAE of the baseline whose weights are taken.
+
     @posterior=False removes the mask encoder and the ELBO. The network is
     then a deterministic one, trained on the test-time path only.
 
@@ -66,11 +74,12 @@ class SegCNVAE(nn.Module):
     baseline).
     """
 
-    def __init__(self, encoder: str="unet", channels: int=4, prior: float=1.0, posterior: bool=True, beta: float=3.0, steer: bool=False):
+    def __init__(self, encoder: str="unet", channels: int=4, prior: float=1.0, posterior: bool=True, beta: float=3.0, steer: bool=False, mixed: bool=False, net: CNVAE | None=None):
         super().__init__()
-        assert encoder in ("small", "light", "unet") and (posterior or prior > 0) and not (steer and not (posterior and prior > 0))
-        net = CNVAE(initial_channels=channels, num_groups_per_layer=GROUPS, spectral_norm=True)
-        self.prior, self.beta, self.steer = prior, beta, steer
+        assert encoder in ("small", "light", "unet") and (posterior or prior > 0) and not ((steer or mixed) and not (posterior and prior > 0))
+        net = net or CNVAE(initial_channels=channels, num_groups_per_layer=GROUPS, spectral_norm=True)
+        assert net.hparams.initial_channels == channels and net.hparams.num_groups_per_layer == GROUPS
+        self.prior, self.beta, self.steer, self.mixed = prior, beta, steer, mixed
         self.decoder, self.coder = net.decoder, net.conditional_coder
 
         image = net.get_image_encoder()
@@ -102,6 +111,16 @@ class SegCNVAE(nn.Module):
         if self.image_norm is not None:
             self.image_norm.write()
 
+    def freeze_mask_side(self):
+        """Keeps the decoder and the mask encoder as they are, weights and statistics. Needs @steer."""
+        assert self.steer
+        side = {id(m) for part in (*self.image_side(), self.image_norm) for m in part.modules()}
+        for m in self.modules():
+            if id(m) not in side and m is not self:
+                m.eval()
+                for p in m.parameters(recurse=False):
+                    p.requires_grad_(False)
+
     def encode_image(self, scans: torch.Tensor) -> list[torch.Tensor]:
         """Features of the 7 latent groups, from the coarsest to the finest."""
         x = 2 * scans - 1
@@ -116,14 +135,15 @@ class SegCNVAE(nn.Module):
         top, ys, _ = self.mask(self.mask_stem(2 * onehot - 1))
         return [top, *ys[::-1]]
 
-    def decode(self, xs: list[torch.Tensor], ys: list[torch.Tensor] | None=None, sample: bool=False) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor]:
+    def decode(self, xs: list[torch.Tensor], ys: list[torch.Tensor] | None=None, sample: bool=False, use: torch.Tensor | None=None) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor]:
         """
         Logits, KL of the posterior to the conditional prior and KL of the
         conditional prior to the unconditional one, both (N, 7).
 
         With @ys, the first len(ys[0]) elements of the batch receive a sample
-        of the posterior. The others receive the mean of the conditional
-        prior, or a sample of it with @sample. Both paths are in one batch,
+        of the posterior, in the groups where @use (len(ys[0]), 7) is true if
+        it is given. The others receive the mean of the conditional prior, or
+        a sample of it with @sample. All the paths are in one batch,
         so that the batch normalisation sees the same mixture everywhere.
         """
         n = 0 if ys is None else len(ys[0])
@@ -151,7 +171,8 @@ class SegCNVAE(nn.Module):
                     dmu, dlogsig = split(self.mask.samplers[-1 - i](combiners[i - 1](ys[i], xs[i][:n], h[:n])))
                 q = Normal(mu[:n] + dmu, logsig[:n] + dlogsig)
                 kls_q.append(q.kl(Normal(mu[:n], logsig[:n])).sum((1, 2, 3)))
-                z = torch.cat([q.sample(), z[n:]])
+                zq = q.sample() if use is None else torch.where(use[:, i, None, None, None], q.sample(), z[:n])
+                z = torch.cat([zq, z[n:]])
             kls_p.append(p.kl(base).sum((1, 2, 3)))
             h = cell(h, z)
             i += 1
@@ -173,8 +194,16 @@ class SegCNVAE(nn.Module):
         n = len(scans)
         if self.prior > 0:
             xs = [torch.cat([x, x]) for x in xs]
-        logits, kl_q, kl_p = self.decode(xs, self.encode_mask(labels))
-        elbo = F.cross_entropy(logits[:n].float(), labels.long(), reduction="sum") / n + self.beta * balanced(kl_q, gamma) + balanced(kl_p[:n], gamma)
+        ys, use, m = self.encode_mask(labels), None, n // 2 if self.mixed else 0
+        if m:
+            ys = [torch.cat([y, y[:m]]) for y in ys]
+            # A share of the groups drawn for each slice, so that nearly pure paths are seen too
+            use = torch.rand(n + m, 7, device=scans.device) < torch.rand(n + m, 1, device=scans.device)
+            use[:n] = True
+        logits, kl_q, kl_p = self.decode(xs, ys, use=use)
+        elbo = F.cross_entropy(logits[:n].float(), labels.long(), reduction="sum") / n + self.beta * balanced(kl_q[:n], gamma) + balanced(kl_p[:n], gamma)
+        if m:
+            elbo = elbo + m / n * self.beta * balanced(kl_q[n:], gamma)
         return elbo / PIXELS, self.prior * segmentation_loss(logits[n:], labels) if self.prior > 0 else None
 
     def backward(self, elbo: torch.Tensor | None, path: torch.Tensor | None, weight: float=1.0) -> torch.Tensor:
@@ -194,9 +223,9 @@ class SegCNVAE(nn.Module):
         self.write_weights()
         return self.decode(self.encode_image(scans))[0].float().softmax(1)
 
-def build(hparams: dict) -> SegCNVAE:
-    """Model from the arguments saved in a checkpoint."""
-    return SegCNVAE(hparams["encoder"], hparams["channels"], hparams["prior"], not hparams["no_posterior"], hparams["beta"], hparams.get("steer", False))
+def build(hparams: dict, net: CNVAE | None=None) -> SegCNVAE:
+    """Model from the arguments saved in a checkpoint, with the weights of @net if it is given."""
+    return SegCNVAE(hparams["encoder"], hparams["channels"], hparams["prior"], not hparams["no_posterior"], hparams["beta"], hparams.get("steer", False), hparams.get("mixed", False), net)
 
 def load(path: str, device: torch.device) -> tuple[SegCNVAE, dict]:
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
