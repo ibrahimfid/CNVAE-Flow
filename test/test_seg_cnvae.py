@@ -195,15 +195,16 @@ def test_build_reads_the_saved_arguments():
     clone.load_state_dict(model.state_dict())
     assert model.coder[1].in_channels == 8
 
-def test_gain(batch):
+@pytest.mark.parametrize("log", [False, True])
+def test_gain(batch, log):
     """A gain of 1 changes nothing; with a small one the KL starts near 0, it explodes without, and every gain is trained."""
     scans, labels = batch
     plain, _ = pair(prior=0.0)
-    one, _ = pair(prior=0.0, gain=1.0)
+    one, _ = pair(prior=0.0, gain=1.0, log_gain=log)
     with torch.no_grad():
         torch.testing.assert_close(one.probs(scans), plain.probs(scans))
 
-    small, _ = pair(prior=0.0, gain=0.01)
+    small, _ = pair(prior=0.0, gain=0.01, log_gain=log)
     kl = []
     for model in (small, plain):
         model.train()
@@ -220,5 +221,7 @@ def test_gain(batch):
 
 def test_build_reads_the_gain():
     model = build({"encoder": "small", "channels": 4, "prior": 0.0, "no_posterior": False, "beta": 3.0, "gain": 0.01})
-    assert model.decoder.top_sampler.gain.item() == pytest.approx(0.01)
+    assert model.decoder.top_sampler.gain.item() == pytest.approx(0.01) and not model.decoder.top_sampler.log
+    model = build({"encoder": "small", "channels": 4, "prior": 0.0, "no_posterior": False, "beta": 3.0, "gain": 0.01, "log_gain": True})
+    assert model.decoder.top_sampler.gain.exp().item() == pytest.approx(0.01)
     assert not any(n.endswith(".gain") for n, _ in build({"encoder": "small", "channels": 4, "prior": 0.0, "no_posterior": False, "beta": 3.0}).named_parameters())

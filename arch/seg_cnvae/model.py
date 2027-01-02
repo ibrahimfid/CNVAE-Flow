@@ -40,14 +40,19 @@ def balanced(kl: torch.Tensor, gamma: float) -> torch.Tensor:
     return gamma * kl.mean(0).sum()
 
 class Scaled(nn.Module):
-    """@conv times a learned number that starts at @gain."""
+    """
+    @conv times a learned number that starts at @gain. With @log, its
+    logarithm is learned, so that it cannot reach 0, where @conv would no
+    longer learn.
+    """
 
-    def __init__(self, conv: nn.Module, gain: float):
+    def __init__(self, conv: nn.Module, gain: float, log: bool=False):
         super().__init__()
-        self.conv, self.gain = conv, nn.Parameter(torch.tensor(float(gain)))
+        gain = torch.tensor(float(gain))
+        self.conv, self.log, self.gain = conv, log, nn.Parameter(gain.log() if log else gain)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.gain * self.conv(x)
+        return (self.gain.exp() if self.log else self.gain) * self.conv(x)
 
 class SegCNVAE(nn.Module):
     """
@@ -88,9 +93,10 @@ class SegCNVAE(nn.Module):
     These layers cannot start near zero, because of the spectral
     normalisation: in the baseline (None) the first means reach 50 and the
     first KL 1e7. With a small gain all the distributions start near N(0, 1).
+    @log_gain learns the logarithm of these numbers.
     """
 
-    def __init__(self, encoder: str="unet", channels: int=4, prior: float=1.0, posterior: bool=True, beta: float=3.0, steer: bool=False, mixed: bool=False, net: CNVAE | None=None, gain: float | None=None):
+    def __init__(self, encoder: str="unet", channels: int=4, prior: float=1.0, posterior: bool=True, beta: float=3.0, steer: bool=False, mixed: bool=False, net: CNVAE | None=None, gain: float | None=None, log_gain: bool=False):
         super().__init__()
         assert encoder in ("small", "light", "unet") and (posterior or prior > 0) and not ((steer or mixed) and not (posterior and prior > 0))
         net = net or CNVAE(initial_channels=channels, num_groups_per_layer=GROUPS, spectral_norm=True)
@@ -117,9 +123,9 @@ class SegCNVAE(nn.Module):
         if gain is not None:
             for samplers in (self.samplers, self.decoder.samplers, *([self.mask.samplers] if posterior else [])):
                 for i, conv in enumerate(samplers):
-                    samplers[i] = Scaled(conv, gain)
+                    samplers[i] = Scaled(conv, gain, log_gain)
             if posterior:
-                self.decoder.top_sampler = Scaled(self.decoder.top_sampler, gain)
+                self.decoder.top_sampler = Scaled(self.decoder.top_sampler, gain, log_gain)
         for m in self.modules():
             if isinstance(m, nn.BatchNorm2d):
                 # A counter on the GPU, without use when the momentum is fixed
@@ -247,7 +253,7 @@ class SegCNVAE(nn.Module):
 
 def build(hparams: dict, net: CNVAE | None=None) -> SegCNVAE:
     """Model from the arguments saved in a checkpoint, with the weights of @net if it is given."""
-    return SegCNVAE(hparams["encoder"], hparams["channels"], hparams["prior"], not hparams["no_posterior"], hparams["beta"], hparams.get("steer", False), hparams.get("mixed", False), net, hparams.get("gain"))
+    return SegCNVAE(hparams["encoder"], hparams["channels"], hparams["prior"], not hparams["no_posterior"], hparams["beta"], hparams.get("steer", False), hparams.get("mixed", False), net, hparams.get("gain"), hparams.get("log_gain", False))
 
 def load(path: str, device: torch.device) -> tuple[SegCNVAE, dict]:
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
